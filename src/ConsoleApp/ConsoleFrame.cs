@@ -186,7 +186,9 @@ public partial class MainWindow
         else
         {
             Add(T("Connection", "Conexión"), Connection);
-            Add(T("Access", "Acceso"), engine.IsDemo ? T("Simulated", "Simulado") : T("Optional elevation", "Elevación opcional"));
+            Add(T("Access", "Acceso"), engine.IsDemo
+                ? demoDenied ? T("Declined · simulated", "Rechazado · simulado") : T("Granted · simulated", "Permitido · simulado")
+                : T("Optional elevation", "Elevación opcional"));
             Add(T("Report language", "Idioma del informe"), ReportLocale);
             Add(T("Can open results", "Acceso a resultados"), T("Only you", "Solo tú"));
             if (page is Page.Welcome or Page.Review)

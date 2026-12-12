@@ -1,0 +1,168 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string]$App,
+    [switch]$Spanish,
+    [switch]$StopEarly,
+    [switch]$DemoDenied,
+    [switch]$ExpectUnsigned,
+    [switch]$ExpectTampered
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$App=(Resolve-Path -LiteralPath $App).Path
+$root = Split-Path -Parent $PSScriptRoot
+$evidence = Join-Path $root ('.test-output/console-review-' + [guid]::NewGuid().ToString('N'))
+$folder = Join-Path $evidence 'results'
+$null = [IO.Directory]::CreateDirectory($folder)
+Write-Output ('Review folder ' + [IO.Path]::GetFileName($evidence))
+Add-Type -AssemblyName PresentationFramework
+foreach ($dll in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
+    $null=[Reflection.Assembly]::LoadFrom((Join-Path $App $dll))
+}
+$name = if ($ExpectUnsigned) { 'WIN-PCInfo' } else { 'WIN-PCInfo-Evaluation' }
+$assembly = [Reflection.Assembly]::LoadFrom((Join-Path $App ($name+'.dll')))
+$application = [Windows.Application]::new()
+$application.ShutdownMode = 'OnExplicitShutdown'
+[Threading.SynchronizationContext]::SetSynchronizationContext([Windows.Threading.DispatcherSynchronizationContext]::new())
+$engine = [WinPCInfo.ConsoleEngine]::new()
+if (-not $engine.IsDemo -and -not $ExpectUnsigned) { throw 'This test only drives the synthetic app.' }
+$window = [WinPCInfo.MainWindow]::new($engine)
+[Windows.EventManager]::RegisterClassHandler([Windows.Window],[Windows.FrameworkElement]::LoadedEvent,[Windows.RoutedEventHandler]{
+    param($sender,$eventArgs)
+    if ($sender -is [Windows.Window] -and $sender -ne $window) {
+        $sender.ShowInTaskbar=$false
+        $sender.Left=-12000
+    }
+})
+$window.ShowActivated=$false
+$window.ShowInTaskbar=$false
+$window.WindowStartupLocation='Manual'
+$window.Left=-12000
+$window.Top=0
+$window.Width=1184
+$window.Height=740
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$events=[Collections.Generic.List[object]]::new()
+$engine.add_Updated([Action[WinPCInfo.EngineUpdate]]{
+    param($item)
+    $events.Add($item)
+    [Console]::WriteLine("$($clock.ElapsedMilliseconds) $($item.Kind) $($item.Message) gaps=$($item.Gaps)")
+})
+function Invoke-WindowEvents {
+    $application.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    Start-Sleep -Milliseconds 45
+}
+function Wait-ConsoleState([scriptblock]$Ready,[int]$Timeout=120) {
+    $wait=[Diagnostics.Stopwatch]::StartNew()
+    while(-not (& $Ready)){
+        if ($wait.Elapsed.TotalSeconds -gt $Timeout -or ($events.Count -and $events[-1].Kind -eq 'Failed')) {
+            throw "Expected $Ready. Current screen $($window.FindName('Headline').Text)"
+        }
+        Invoke-WindowEvents
+    }
+}
+function Click-ConsoleButton([string]$Name) {
+    $control=$window.FindName($Name)
+    if (-not $control -or -not $control.IsEnabled) { throw "Unavailable $Name" }
+    $control.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    Invoke-WindowEvents
+}
+function Save-ConsoleScreen([string]$Name) {
+    Invoke-WindowEvents
+    $surface=$window.Content
+    $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$surface.ActualWidth,[int]$surface.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap.Render($surface)
+    $encoder=[Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+    $stream=[IO.File]::Create((Join-Path $evidence ($Name+'.png')))
+    try { $encoder.Save($stream) } finally { $stream.Dispose() }
+}
+function Assert-NoTemp {
+    if (@(Get-ChildItem -LiteralPath $folder -Force | Where-Object Extension -ne '.winpcinfo').Count) {
+        throw 'Viewing workspace, plaintext or journal retained.'
+    }
+}
+try {
+    $window.Show()
+    Invoke-WindowEvents
+    $window.FindName('AppLanguage').SelectedIndex = [int][bool]$Spanish
+    if ($ExpectUnsigned -or $ExpectTampered) {
+        $reason=if ($ExpectUnsigned){'Unsigned'}else{'Integrity'}
+        if ($engine.Blocker -cne $reason -or $window.FindName('GetStarted')) { throw 'Expected refusal before start.' }
+        Save-ConsoleScreen $reason
+        "Refused $reason"
+        return
+    }
+    if ($engine.Blocker) { throw $engine.Blocker }
+    Save-ConsoleScreen 'Welcome'
+    Click-ConsoleButton GetStarted
+    Click-ConsoleButton Continue
+    Click-ConsoleButton Decline
+    if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Decline permitted engine activity.' }
+    Save-ConsoleScreen 'Declined'
+    Click-ConsoleButton Restart
+    Click-ConsoleButton GetStarted
+    if (-not $window.FindName('Connectivity').IsChecked) { throw 'Incorrect default network choice.' }
+    $window.FindName('Connectivity').IsChecked = $false
+    $window.FindName('ReportLanguage').SelectedIndex = [int][bool]$Spanish
+    if ($DemoDenied) { $window.FindName('DemoDenied').IsChecked = $true }
+    # Use a fresh private destination without opening a native folder picker.
+    $window.GetType().GetField('folder','NonPublic,Instance').SetValue($window,$folder)
+    Click-ConsoleButton Continue
+    Save-ConsoleScreen 'Consent'
+    Click-ConsoleButton Approve
+    Wait-ConsoleState { $events.Count -and $events.Message -contains 'Collecting' }
+    if (-not $StopEarly) { Wait-ConsoleState { $events.Message -contains 'Identity' } }
+    Save-ConsoleScreen 'Progress'
+    if ($StopEarly) {
+        Click-ConsoleButton CancelRun
+        Click-ConsoleButton ConfirmCancel
+        Wait-ConsoleState { $events[-1].Kind -eq 'Cancelled' }
+        Save-ConsoleScreen 'Cancelled'
+        Assert-NoTemp
+        'Cancellation verified'
+        return
+    }
+    Wait-ConsoleState { $events[-1].Kind -eq 'Completed' }
+    Save-ConsoleScreen 'Result'
+    $package=$events[-1].Package
+    $before=(Get-FileHash -LiteralPath $package).Hash
+    Assert-NoTemp
+    foreach ($pass in 1,2) {
+        Click-ConsoleButton OpenReport
+        Wait-ConsoleState { $events[-1].Kind -eq 'Opened' }
+        $file=@(Get-ChildItem -LiteralPath $folder -Recurse -Force -Filter '*.view')
+        if ($file.Count -ne 1) { throw 'Expected a single registered viewing artifact.' }
+        $html=[IO.File]::ReadAllText($file[0].FullName)
+        if (-not $html.Contains('data-review="console-b"')) { throw 'Wrong projection.' }
+        if ($html -match 'Exact generic targets approved|login.microsoftonline.com|enterpriseenrollment-s.manage.microsoft.com|enterpriseregistration.windows.net') {
+            throw 'Local Only report contains connectivity targets.'
+        }
+        if ($DemoDenied -and $html -notmatch '(Denied|Denegados) [1-9]') { throw 'Missing admin denial coverage' }
+        if ($pass -eq 1) {
+            $display=$application.Windows | Where-Object { $_ -ne $window } | Select-Object -First 1
+            $web=$display.Content.CoreWebView2
+            $read=$web.ExecuteScriptAsync('document.querySelector("#tools").hidden===false && document.querySelectorAll("#rows > *").length > 0')
+            Wait-ConsoleState { $read.IsCompleted } 12
+            if ($read.Result -cne 'true') { throw 'Embedded report controls unavailable.' }
+            $preview=[IO.File]::Create((Join-Path $evidence 'Report.png'))
+            try {
+                $snapshot=$web.CapturePreviewAsync([Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat]::Png,$preview)
+                Wait-ConsoleState { $snapshot.IsCompleted } 12
+                if (-not $snapshot.IsCompletedSuccessfully) { throw 'Could not capture protected report.' }
+            } finally { $preview.Dispose() }
+        }
+        Click-ConsoleButton CloseReport
+        Wait-ConsoleState { $events[-1].Kind -eq 'Closed' }
+        Assert-NoTemp
+        if ((Get-FileHash -LiteralPath $package).Hash -ne $before) { throw 'Package changed.' }
+    }
+    Save-ConsoleScreen 'Reopened'
+    'Two protected view cycles verified'
+}
+finally {
+    $window.Close()
+    $end=[Diagnostics.Stopwatch]::StartNew()
+    while ($window.IsVisible -and $end.Elapsed.TotalSeconds -lt 60) { Invoke-WindowEvents }
+    $application.Shutdown()
+}

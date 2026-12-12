@@ -86,6 +86,19 @@ public partial class MainWindow
         network.Unchecked += (_, _) => { RefreshChoice(); BuildSession(); };
         PageContent.Children.Add(Frame(new StackPanel { Children = { network, hint } }, Pale, 15));
 
+        if (engine.IsDemo)
+        {
+            var label = T("Simulate declining administrator access", "Simular el rechazo de permisos de administrador");
+            var decline = Identify(new CheckBox
+            {
+                IsChecked = demoDenied, VerticalContentAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 18, 0, 0), Content = Label(label, 15, Ink, true)
+            }, "DemoDenied", label);
+            decline.Checked += (_, _) => { demoDenied = true; BuildSession(); };
+            decline.Unchecked += (_, _) => { demoDenied = false; BuildSession(); };
+            PageContent.Children.Add(decline);
+        }
+
         var caption = T("Report language", "Idioma del informe");
         var language = Identify(new ComboBox
         {
@@ -123,7 +136,9 @@ public partial class MainWindow
                 "Pruebas de DNS, TCP, TLS y HTTPS HEAD por el puerto 443 como usuario estándar para inscripción, registro e inicio de sesión.") +
               "\nenterpriseenrollment-s.manage.microsoft.com\nenterpriseregistration.windows.net\nlogin.microsoftonline.com");
         Detail("shield", T("Administrator access", "Acceso de administrador"), engine.IsDemo
-            ? T("Simulated as granted. Windows won’t request permission.", "Se simula el permiso concedido. Windows no solicitará permisos.")
+            ? demoDenied ? T("Simulated as declined. The report will show gaps in protected checks.",
+                "Se simula el rechazo. El informe mostrará las pruebas protegidas pendientes.")
+            : T("Simulated as granted. Windows won’t request permission.", "Se simula el permiso concedido. Windows no solicitará permisos.")
             : T("Windows may request permission. Declining skips privileged checks. A SYSTEM check can detect the MDM provider.",
                 "Windows puede solicitar permiso. Si lo rechazas se omiten pruebas privilegiadas. Una prueba de SYSTEM puede detectar el proveedor MDM."));
         Detail("lock", T("Encrypted for your Windows account", "Cifrado para tu cuenta de Windows"), ReportLocale + " · HTML + JSON\n" + folder);
@@ -136,7 +151,15 @@ public partial class MainWindow
     {
         "Preparing" => T("Preparing the session", "Preparando la sesión"),
         "Collecting" => T("Processing assessment data", "Procesando datos de evaluación"),
-        "Protecting" => T("Encrypting results", "Cifrando resultados"),
+        "Privilege" => T("Checking privileged access and policy", "Revisando permisos y directivas"),
+        "Identity" => T("Checking accounts and enrollment", "Comprobando cuentas e inscripción"),
+        "Resources" => T("Reviewing shared resources and peripherals", "Revisando recursos compartidos y periféricos"),
+        "Topology" => T("Reading local network settings", "Leyendo la configuración de red local"),
+        "Software" => T("Reviewing installed apps", "Revisando aplicaciones instaladas"),
+        "Certificates" => T("Checking certificate metadata", "Comprobando metadatos de certificados"),
+        "LocalEvidence" => T("Reviewing device evidence · Local Only", "Revisando datos del equipo · Solo local"),
+        "Services" => T("Reviewing connectivity and device evidence", "Revisando conectividad y datos del equipo"),
+        "Protecting" => T("Preparing and encrypting results", "Preparando y cifrando resultados"),
         "Verifying" => T("Verifying results", "Verificando resultados"),
         "Cancelling" => T("Stopping and checking cleanup", "Deteniendo y comprobando la limpieza"),
         _ => T("Assessment in progress", "Evaluación en curso")
