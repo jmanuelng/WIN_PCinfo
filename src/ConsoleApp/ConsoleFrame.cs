@@ -118,6 +118,7 @@ public partial class MainWindow
         };
         string stage = page switch
         {
+            Page.Setup => T("Setup", "Preparación"),
             Page.Failure => T("Stopped", "Detenida"),
             Page.ShuttingDown => T("Closing", "Cerrando"),
             Page.Declined => T("Declined", "Rechazada"),
@@ -176,7 +177,12 @@ public partial class MainWindow
         if (engine.Blocker.Length != 0)
         {
             Add(T("Assessment", "Evaluación"), T("Not started", "Sin iniciar"));
-            Add(T("Required runtime", "Requisito"), "PowerShell 7.6+ (7.x)");
+            if (page == Page.Setup && engine.Setup is { } setup)
+            {
+                Add(T("Required runtime", "Requisito"), $"PowerShell {setup.Version} x64");
+                Add(T("Report viewer", "Visor de informes"), "Edge WebView2");
+                Add(T("Changes", "Cambios"), T("Only with approval", "Solo con autorización"));
+            }
         }
         else if (existing)
         {

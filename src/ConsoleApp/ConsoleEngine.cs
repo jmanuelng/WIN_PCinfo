@@ -20,17 +20,22 @@ public sealed class ConsoleEngine
 #else
     public bool IsDemo => false;
 #endif
-    public string Blocker { get; }
+    public string Blocker { get; private set; } = "Integrity";
+    internal Requirements? Setup { get; private set; }
     public string DefaultFolder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "WIN-PCInfo", "Evaluations");
     private Process? process;
     private ReportWindow? viewer;
     private bool busy, opening, stopping, cancel, closing;
 
-    public ConsoleEngine()
+    public ConsoleEngine() => RefreshRequirements();
+
+    internal void RefreshRequirements()
     {
+        if (busy) return;
         using var files = new EngineFiles();
         Blocker = files.Verify();
+        Setup = files.Setup;
     }
 
     public void Start(bool localOnly, string language, string folder, bool demoDenied) => Begin(null, localOnly, language, folder, demoDenied);
@@ -129,6 +134,11 @@ public sealed class ConsoleEngine
     {
         using var files = new EngineFiles();
         var reason = await Task.Run(files.Verify);
+        if (reason == "Setup")
+        {
+            Blocker = reason;
+            Setup = files.Setup;
+        }
         if (reason.Length != 0) return new("Failed", reason);
         if (cancel || closing) return opening ? new("Closed") : new("Cancelled");
 

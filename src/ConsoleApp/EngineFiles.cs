@@ -13,7 +13,9 @@ namespace WinPCInfo;
 internal sealed class EngineFiles : IDisposable
 {
     internal sealed record Entry(string Path, string Hash);
-    private sealed record Inventory(string RuntimeHash, string Application, Entry[] Entries);
+    private sealed record Inventory(string RuntimeHash, string RuntimeVersion, string PublisherHash,
+        string Application, Entry[] Entries);
+    internal Requirements? Setup { get; private set; }
     private readonly List<FileStream> held = new();
     internal string Runtime { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe");
     internal string Root { get; } = Path.Combine(Path.GetDirectoryName(typeof(EngineFiles).Assembly.Location)!, "engine");
@@ -23,11 +25,20 @@ internal sealed class EngineFiles : IDisposable
 
     private void Check(string path, string expected)
     {
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
         var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         held.Add(file);
         if (!string.Equals(Convert.ToHexString(SHA256.HashData(file)), expected, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException();
+    }
+
+    internal RuntimeState CheckRuntime(string path, string hash)
+    {
+        try { Check(path, hash); return RuntimeState.Ready; }
+        catch (FileNotFoundException) { return RuntimeState.Missing; }
+        catch (DirectoryNotFoundException) { return RuntimeState.Missing; }
+        catch (InvalidDataException) { return RuntimeState.Different; }
+        catch (Exception) { return RuntimeState.Unreadable; }
     }
 
     internal string Verify()
@@ -51,13 +62,34 @@ internal sealed class EngineFiles : IDisposable
                 if (file == Application) ApplicationHash = item.Hash;
             }
             if (!bridge || ApplicationHash.Length != 64) return reason;
-            reason = "Runtime";
-            Check(Runtime, data.RuntimeHash);
+            var version = Version.Parse(data.RuntimeVersion);
+            if (version.Major != 7 || version.Minor < 6 || version.Build < 0) return reason;
+            string untrusted = "";
+#if !SYNTHETIC_ONLY
+            if (data.PublisherHash == "") return "Unsigned";
+            var dll = typeof(EngineFiles).Assembly.Location;
+            var exe = Path.ChangeExtension(dll, ".exe");
+            if (!string.Equals(Environment.ProcessPath, exe, StringComparison.OrdinalIgnoreCase)) return reason;
+            foreach (var path in new[] { exe, dll })
+                held.Add(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read));
+            var needsTrust = PrivatePublisher.NeedsTrust(exe, data.PublisherHash);
+            if (needsTrust != PrivatePublisher.NeedsTrust(dll, data.PublisherHash)) return reason;
+            if (needsTrust) untrusted = data.PublisherHash;
+#endif
+            Setup = new Requirements(version, CheckRuntime(Runtime, data.RuntimeHash),
+                Requirements.HasViewer(), untrusted);
+            if (!Setup.Ready) return "Setup";
 #if SYNTHETIC_ONLY
             return "";
 #else
             reason = "Integrity";
-            return VerifyPrivatePublisher();
+            var publisher = VerifyPrivatePublisher();
+            if (publisher == "Publisher")
+            {
+                Setup = Setup with { UntrustedSigner = data.PublisherHash, ScriptApproval = true };
+                return "Setup";
+            }
+            return publisher;
 #endif
         }
         catch (Exception) { return reason; }
@@ -71,8 +103,6 @@ internal sealed class EngineFiles : IDisposable
     {
         var dll = typeof(EngineFiles).Assembly.Location;
         var exe = Path.ChangeExtension(dll, ".exe");
-        foreach (var path in new[] { exe, dll })
-            held.Add(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read));
         var start = new ProcessStartInfo(Runtime)
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -95,6 +125,17 @@ internal sealed class EngineFiles : IDisposable
                 if ($null -eq $publisher) { $publisher = $signature.SignerCertificate.Thumbprint }
                 if ($publisher -cne $signature.SignerCertificate.Thumbprint) { exit 21 }
             }
+            $policy = Microsoft.PowerShell.Security\Get-ExecutionPolicy
+            if ($policy -eq 'Restricted') { exit 22 }
+            $needsPublisher = $policy -eq 'AllSigned'
+            if ($policy -eq 'RemoteSigned') {
+                foreach ($scriptPath in $env:WINPCINFO_BRIDGE,$env:WINPCINFO_SCRIPT) {
+                    $zone = Get-Content -LiteralPath $scriptPath -Stream Zone.Identifier -ErrorAction SilentlyContinue
+                    if ($zone -match '^ZoneId=[34]$') { $needsPublisher = $true }
+                }
+            }
+            if ($needsPublisher -and !(Test-Path -LiteralPath ("Cert:\CurrentUser\TrustedPublisher\"+$publisher)) -and
+                !(Test-Path -LiteralPath ("Cert:\LocalMachine\TrustedPublisher\"+$publisher))) { exit 23 }
             [Console]::WriteLine('Verified')
             """;
         foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", check })
@@ -110,6 +151,8 @@ internal sealed class EngineFiles : IDisposable
         }
         if (!output.Wait(2000) || !error.Wait(2000) || error.Result.Length != 0) return "Integrity";
         if (probe.ExitCode == 20) return "Unsigned";
+        if (probe.ExitCode == 22) return "ScriptPolicy";
+        if (probe.ExitCode == 23) return "Publisher";
         return probe.ExitCode == 0 && output.Result.Trim() == "Verified" &&
             string.Equals(Environment.ProcessPath, exe, StringComparison.OrdinalIgnoreCase) ? "" : "Integrity";
     }

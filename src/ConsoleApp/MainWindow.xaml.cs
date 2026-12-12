@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     private enum Page
     {
         Welcome, Options, Review, Running, ConfirmCancel, Cancelling, Declined, Cancelled,
-        Results, Opening, Viewing, ClosingReport, Failure, ShuttingDown
+        Results, Opening, Viewing, ClosingReport, Setup, Failure, ShuttingDown
     }
 
     private readonly ConsoleEngine engine;
@@ -71,7 +71,7 @@ public partial class MainWindow : Window
         timer.Tick += (_, _) => UpdateProgress();
         if (engine.Blocker.Length != 0)
         {
-            page = Page.Failure;
+            page = engine.Blocker == "Setup" ? Page.Setup : Page.Failure;
             failure = engine.Blocker;
         }
         Render();
@@ -136,6 +136,7 @@ public partial class MainWindow : Window
             case Page.Viewing:
             case Page.Opening:
             case Page.ClosingReport: Results(); break;
+            case Page.Setup: ShowRequirements(); break;
             case Page.Failure: Failure(); break;
             default: Stopped(); break;
         }
@@ -278,6 +279,7 @@ public partial class MainWindow : Window
                 break;
             default:
                 failure = update.Kind == "Failed" ? update.Message : "Engine";
+                if (failure == "Setup") { Go(Page.Setup); break; }
                 Go((failure is "Open" or "Viewer") && package.Length > 0 ? Page.Results : Page.Failure);
                 break;
         }

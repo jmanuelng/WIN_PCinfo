@@ -79,7 +79,14 @@ $entries = @(Get-ChildItem -LiteralPath $engine -File -Recurse | Sort-Object Ful
     [ordered]@{Path=[IO.Path]::GetRelativePath($engine,$_.FullName); Hash=(Get-FileHash -LiteralPath $_.FullName).Hash}
 })
 $inventory = Join-Path $work 'Engine.inventory'
-[ordered]@{RuntimeHash=(Get-FileHash $pwsh).Hash; Application=$application; Entries=$entries} |
+$publisherHash = if ($Mode -eq 'Private') { $signer.GetCertHashString('SHA256') } else { '' }
+[ordered]@{
+    RuntimeHash=(Get-FileHash $pwsh).Hash
+    RuntimeVersion=$PSVersionTable.PSVersion.ToString()
+    PublisherHash=$publisherHash
+    Application=$application
+    Entries=$entries
+} |
     ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $inventory -Encoding utf8NoBOM
 
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'

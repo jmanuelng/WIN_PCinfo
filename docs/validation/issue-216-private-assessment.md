@@ -2,6 +2,14 @@
 
 The owner approved the [Console B interface and facts-first report](https://github.com/jmanuelng/WIN_PCinfo/issues/216#issuecomment-7661071177). The [earlier evaluation](issue-216-console-evaluation.md) describes their behavior. The signed Windows 11 assessment is pending. No client evidence, private signing identifiers or local screenshots belong in this document.
 
+## First launch on a test PC
+
+Extract the signed private ZIP into a fresh local directory. Open **WIN-PCInfo.exe** normally as the user being assessed. If **Set up this PC** appears, follow the items marked for attention and select **Check again**. No assessment or installer starts from this page. A missing PowerShell runtime offers the exact x64 MSI from Microsoft's PowerShell release. Keep an existing mismatched version in place and request a matching package. WebView2 uses the Microsoft download page.
+
+For a private publisher, confirm the fingerprint with the sender independently. Only with approval, use **Review certificate** and compare the Windows certificate details before choosing **Install Certificate**. Use **Current User** and only the indicated store. Windows may require a separate Trusted Publishers decision for signed scripts after the certificate chain is trusted. Decline or close to stop. No trust change is automatic. Never override policy. After review, remove only the temporary entries you added, matching the fingerprint in the same stores. Removing trust can prevent later reopening.
+
+The private build still requires installed PowerShell. The separate runtime-free distribution and two-reader workflow remain under #221. The setup presentation test uses controlled missing prerequisites. It does not install software, grant trust or qualify a clean client.
+
 ## How to resume
 
 Use the approved, installed code-signing identity under the initiating user's normal Windows account. Keep the private key in its provider. The private build needs the installed Microsoft-signed x64 PowerShell 7.6+ 7.x executable and the cached dependencies described in the evaluation notes. Use the following command only for an authorized private build with the selected certificate thumbprint in a local variable.
