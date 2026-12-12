@@ -1705,7 +1705,14 @@ function Test-SystemTaskNotFound {
     param([Parameter(Mandatory)] [Exception] $Exception)
     $current = $Exception
     while ($null -ne $current) {
-        if ($current -is [Runtime.InteropServices.COMException] -and $current.HResult -eq -2147024894) { return $true }
+        # The Task Scheduler automation boundary may translate 0x80070002
+        # into a filename-less FileNotFoundException. Accept only that exact
+        # translation. A library/file load failure cannot prove task absence.
+        if ($current.HResult -eq -2147024894 -and (
+            $current -is [Runtime.InteropServices.COMException] -or
+            ($current.GetType() -eq [IO.FileNotFoundException] -and
+                [string]::IsNullOrEmpty($current.FileName) -and $null -eq $current.InnerException)
+        )) { return $true }
         $current = $current.InnerException
     }
     $false

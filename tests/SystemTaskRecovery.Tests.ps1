@@ -8,6 +8,14 @@ $candidate = Join-Path $repositoryRoot 'artifacts/WIN-PCInfo.ps1'
 & (Join-Path $repositoryRoot 'build/Build.ps1') -OutputPath $candidate | Out-Null
 $regions = [regex]::Matches([IO.File]::ReadAllText($candidate), '(?ms)^#region Generated from src/(?!ApplicationHeader|ApplicationMain)([^\r\n]+)\r?\n(.*?)^#endregion Generated from src/\1')
 foreach ($region in $regions) { . ([scriptblock]::Create($region.Groups[2].Value)) }
+Assert-Equal $true (Test-SystemTaskNotFound ([IO.FileNotFoundException]::new('Task absent'))) `
+    'Task Scheduler can project HRESULT 0x80070002 through .NET'
+Assert-Equal $false (Test-SystemTaskNotFound ([IO.FileNotFoundException]::new('Missing file','provider.dll'))) `
+    'a missing dependency is not an absent registration'
+Assert-Equal $false (Test-SystemTaskNotFound ([UnauthorizedAccessException]::new())) `
+    'denied access cannot establish absence'
+Assert-Equal $false (Test-SystemTaskNotFound ([Runtime.InteropServices.COMException]::new('Unknown error',-2147024891))) `
+    'other COM errors remain failures'
 $testRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot ('.test-output/task-recovery-' + [guid]::NewGuid().ToString('N'))))
 $allowedRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot '.test-output')) + [IO.Path]::DirectorySeparatorChar
 if (-not $testRoot.StartsWith($allowedRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid synthetic recovery root.' }
