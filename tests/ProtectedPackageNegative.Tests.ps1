@@ -35,7 +35,28 @@ try {
     $maximum=New-ProtectedEvidencePackage -DestinationDirectory $root `
         -Artifacts ([ordered]@{'assessment-record.json'=$maximumRecord;'assessment-report.html'=$maximumReport}) `
         -AssessmentContractSetVersion 1.0.0 -Completeness Complete
-    Assert-Equal $true $maximum.verified 'the exact maximum record and report sizes compose under the archive ceiling'
+    Assert-Equal $true $maximum.verified 'the maximum record composes with the historical report limit'
+    [byte[]]$largeReport = [byte[]]::new(1048576)
+    $large = New-ProtectedEvidencePackage -DestinationDirectory $root -Artifacts (
+        [ordered]@{'assessment-record.json'=$record;'assessment-report.html'=$largeReport}
+    ) -AssessmentContractSetVersion 1.0.0 -Completeness Complete
+    Assert-Equal $true $large.verified 'exact report bound encrypts and reopens'
+    $combinedRejected = $false
+    try {
+        $null = New-DeterministicAssessmentPackage -Artifacts (
+            [ordered]@{'assessment-record.json'=$maximumRecord;'assessment-report.html'=$largeReport}
+        ) -AssessmentContractSetVersion 1.0.0 -Completeness Complete
+    } catch { $combinedRejected=$_.Exception.Message -match 'inner package exceeded' }
+    Assert-Equal $true $combinedRejected 'combined plaintext limit still rejects two large artifacts'
+    foreach ($length in 262144,262145) {
+        $previous = New-SyntheticInvalidManifestInnerPackage -RecordBytes $record -ReportBytes ([byte[]]::new($length)) `
+            -PackagePolicy 'win-pcinfo.protected-package/1.1.0' -ValidDigests
+        $previousPath = Join-Path $root "historical-1-1-$length.winpcinfo"
+        $null = Write-ProtectedPackageEnvelope -Plaintext $previous -LiteralPath $previousPath
+        if ($length -eq 262144) {
+            Assert-Equal $true (Read-ProtectedEvidencePackage $previousPath).verified 'previous policy remains readable'
+        } else { Assert-IntegrityFailure $previousPath 'previous policy cannot enlarge HTML' }
+    }
     $maximumHeader=Get-ProtectedPackageEnvelopeHeader $maximum.packagePath
     Assert-Equal $true ($maximumHeader.chunkCount -gt 140) 'the maximum artifact fixture exercises the upper authenticated chunk range'
     $stream=[IO.File]::OpenRead($maximum.packagePath);$reader=[IO.BinaryReader]::new($stream)
@@ -72,7 +93,7 @@ try {
     try{New-DeterministicAssessmentPackage -Artifacts ([ordered]@{'assessment-record.json'=$oversizeRecord;'assessment-report.html'=$report}) -AssessmentContractSetVersion 1.0.0 -Completeness Complete|Out-Null}catch{$recordRejected=$_.Exception.Message -match 'evidence bound'}
     Assert-Equal $true $recordRejected 'one byte over the Assessment Record ceiling is rejected'
     $reportRejected=$false
-    try{New-DeterministicAssessmentPackage -Artifacts ([ordered]@{'assessment-record.json'=$record;'assessment-report.html'=([byte[]]::new(262145))}) -AssessmentContractSetVersion 1.0.0 -Completeness Complete|Out-Null}catch{$reportRejected=$_.Exception.Message -match 'evidence bound'}
+    try{New-DeterministicAssessmentPackage -Artifacts ([ordered]@{'assessment-record.json'=$record;'assessment-report.html'=([byte[]]::new(1048577))}) -AssessmentContractSetVersion 1.0.0 -Completeness Complete|Out-Null}catch{$reportRejected=$_.Exception.Message -match 'evidence bound'}
     Assert-Equal $true $reportRejected 'one byte over the report ceiling is rejected'
 
     [byte[]]$historicalInner=New-SyntheticInvalidManifestInnerPackage `

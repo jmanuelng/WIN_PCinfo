@@ -9,7 +9,7 @@
     "kind": { "const": "win-pcinfo.recipient-sharing-policy" },
     "contractVersion": { "const": "1.0.0" },
     "release": { "const": "2.0.0-preview.1" },
-    "policyId": { "const": "win-pcinfo.recipient-sharing/1.0.0" },
+    "policyId": { "const": "win-pcinfo.recipient-sharing/1.1.0" },
     "recipient": {
       "type": "object",
       "additionalProperties": false,
@@ -64,7 +64,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["artifact", "maximumBytes", "warningAcknowledgmentRequired", "acknowledgment", "permanentRestrictedBanner", "bannerText", "publiclyShareable", "provisionalSuffix", "backgroundServices"],
       "properties": {
-        "artifact": { "const": "assessment-report.html" }, "maximumBytes": { "const": 262144 },
+        "artifact": { "const": "assessment-report.html" }, "maximumBytes": { "const": 1048576 },
         "warningAcknowledgmentRequired": { "const": true },
         "acknowledgment": { "const": "I UNDERSTAND THIS IS RESTRICTED DIAGNOSTIC EVIDENCE" },
         "permanentRestrictedBanner": { "const": true },

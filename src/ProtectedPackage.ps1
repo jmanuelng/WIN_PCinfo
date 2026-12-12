@@ -417,6 +417,19 @@ function Read-ProtectedPackageZipEntry {
     }
 }
 
+function Get-AssessmentArtifactLimit {
+    param([string]$PackagePolicy, $Definition)
+    # Select the limit before decompressing a historical entry. Neither a
+    # forged manifest length nor the current policy can enlarge older formats.
+    if ($PackagePolicy -eq 'win-pcinfo.protected-package/1.0.0') {
+        if ($Definition.relativePath -eq 'assessment-record.json') { return 524288 }
+        return 262144
+    }
+    if ($PackagePolicy -eq 'win-pcinfo.protected-package/1.1.0' -and
+        $Definition.relativePath -eq 'assessment-report.html') { return 262144 }
+    [int]$Definition.maximumBytes
+}
+
 function Test-AssessmentPackageManifest {
     param(
         [Parameter(Mandatory)] $Manifest,
@@ -429,7 +442,7 @@ function Test-AssessmentPackageManifest {
     if ((@($Manifest.PSObject.Properties.Name | Sort-Object) -join '|') -ne ($expectedTop -join '|') -or
         $Manifest.kind -ne 'win-pcinfo.assessment-package-manifest' -or
         $Manifest.contractVersion -ne '1.0.0' -or $Manifest.productRelease -ne $policy.release -or
-        $Manifest.packagePolicy -notin @('win-pcinfo.protected-package/1.0.0',$policy.policyId) -or
+        $Manifest.packagePolicy -notin @('win-pcinfo.protected-package/1.0.0','win-pcinfo.protected-package/1.1.0',$policy.policyId) -or
         $Manifest.manifestContract -ne $policy.innerPackage.manifestContract -or
         $Manifest.assessmentContractSet -notin @('1.0.0','1.1.0','1.2.0','1.3.0','1.4.0','1.5.0','1.6.0','1.7.0','1.8.0','1.9.0','1.10.0','1.11.0','1.12.0','1.13.0','1.14.0') -or
         $Manifest.completeness -notin @($policy.manifest.completenessStates)) { return $false }
@@ -449,9 +462,7 @@ function Test-AssessmentPackageManifest {
             $content.mediaType -ne $definition.mediaType -or
             -not $Artifacts.Contains([string] $content.relativePath)) { return $false }
         [byte[]] $bytes = $Artifacts[[string] $content.relativePath]
-        $historicalMaximum = if($Manifest.packagePolicy -eq 'win-pcinfo.protected-package/1.0.0'){
-            if($content.relativePath -eq 'assessment-record.json'){524288}else{262144}
-        }else{[int]$definition.maximumBytes}
+        $historicalMaximum = Get-AssessmentArtifactLimit $Manifest.packagePolicy $definition
         if ($bytes.Length -gt $historicalMaximum -or
             [long] $content.byteLength -ne $bytes.Length -or
             [string] $content.sha256 -ne (Get-ProtectedPackageSha256 -Bytes $bytes)) { return $false }
@@ -504,7 +515,7 @@ function Read-DeterministicAssessmentPackage {
             foreach ($definition in @($policy.innerPackage.artifacts)) {
                 $entry = $entries | Where-Object FullName -ceq $definition.relativePath
                 $artifacts[[string] $definition.relativePath] = Read-ProtectedPackageZipEntry `
-                    -Entry $entry -MaximumBytes ([int] $definition.maximumBytes)
+                    -Entry $entry -MaximumBytes (Get-AssessmentArtifactLimit $manifest.packagePolicy $definition)
             }
             if (-not (Test-AssessmentPackageManifest -Manifest $manifest -Artifacts $artifacts) -or
                 -not (Test-ProtectedPackageAssessmentRecord `
@@ -1233,7 +1244,7 @@ function Invoke-ProtectedPackageFixture {
         else {
             [byte[]]$recordBytes=New-SyntheticProtectedPackageRecordBytes
             [byte[]]$reportBytes=if($scenario -eq 'MaximumSize'){
-                $value=[byte[]]::new(262144)
+                $value=[byte[]]::new((Get-ProtectedPackagePolicy).innerPackage.artifacts[1].maximumBytes)
                 for($byteIndex=0;$byteIndex-lt$value.Length;$byteIndex++){$value[$byteIndex]=0x78}
                 $value
             }else{[System.Text.UTF8Encoding]::new($false).GetBytes('<!doctype html><title>Synthetic package report</title>')}

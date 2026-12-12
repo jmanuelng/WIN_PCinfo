@@ -1,10 +1,18 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Evaluation', 'Unsigned')] [string] $Mode = 'Evaluation',
+    [ValidateSet('Evaluation', 'Unsigned', 'Private')] [string] $Mode = 'Evaluation',
+    [string] $SigningThumbprint,
     [switch] $Offline
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'PrivateConsole.ps1')
+if ($Mode -eq 'Private') {
+    $signer = Get-PrivateConsoleSigner -Thumbprint $SigningThumbprint
+    $Offline = $true
+} elseif ($SigningThumbprint) {
+    throw 'Only Private mode accepts a signing identity.'
+}
 $repo = Split-Path -Parent $PSScriptRoot
 $id = [guid]::NewGuid().ToString('N')
 $work = Join-Path $repo ('.test-output/console-' + $id)
@@ -26,18 +34,46 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
     throw 'PowerShell publisher verification failed.'
 }
 
-$build = & (Join-Path $PSScriptRoot 'Build.ps1') -OutputPath (Join-Path $work 'WIN-PCInfo.ps1')
+# Build the generated helper first. Its final bytes are part of the
+# application governing resource digest, even for the private Console host.
+$buildScript = Join-Path $PSScriptRoot 'Build.ps1'
+$buildArgs = @{ OutputPath = (Join-Path $work 'WIN-PCInfo.ps1') }
+if ($Mode -eq 'Private') {
+    $seed = & $buildScript -OutputPath (Join-Path $work 'seed/WIN-PCInfo.ps1')
+    $seedRoot = Join-Path (Split-Path -Parent $seed.outputPath) $seed.portablePackage.unpackedRootName
+    $helper = Join-Path $seedRoot 'Start-WIN-PCInfo.ps1'
+    Set-PrivateConsoleSignature $helper $signer
+    $buildArgs.SignedHelperPath = $helper
+}
+$build = & $buildScript @buildArgs
 $archive = Join-Path $work $build.portablePackage.archiveFileName
 if ((Get-FileHash $archive).Hash -ne $build.portablePackageIdentity.sha256) { throw 'Archive digest mismatch.' }
 [IO.Compression.ZipFile]::ExtractToDirectory($archive,$engine)
 $application = Join-Path $build.portablePackage.unpackedRootName 'WIN-PCInfo.ps1'
 $candidate = Join-Path $engine $application
 if ((Get-FileHash $candidate).Hash -ne $build.sha256) { throw 'Application digest mismatch.' }
+if ($Mode -eq 'Private') {
+    Set-PrivateConsoleSignature $candidate $signer
+    Update-PrivateEngineManifest (Split-Path -Parent $candidate) $build.outputPath $build.sha256
+}
 $verify = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $candidate -Workflow Verify | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0 -or $verify[-1].reasonCode -cne 'PACKAGE.VERIFIED') { throw 'Extracted engine verification failed.' }
 
-foreach ($file in @('Bridge.ps1','DemoWorker.ps1','LocalOnly.json','PartiallyReachable.json')) {
+$bridgeFiles = @('Bridge.ps1')
+if ($Mode -eq 'Evaluation') {
+    $bridgeFiles += @('DemoWorker.ps1','LocalOnly.json','PartiallyReachable.json')
+}
+foreach ($file in $bridgeFiles) {
     Copy-Item -LiteralPath (Join-Path $repo "src/ConsoleEngine/$file") -Destination $engine
+}
+if ($Mode -eq 'Private') {
+    $bridge = Join-Path $engine 'Bridge.ps1'
+    $source = [IO.File]::ReadAllText($bridge)
+    $marker = '# __PRIVATE_CONSOLE_GUARD__'
+    if (!$source.Contains($marker)) { throw 'Missing private bridge guard.' }
+    $source = $source.Replace($marker, 'if ($Demo -or $DemoDenied) { throw ''Synthetic mode is unavailable.'' }')
+    [IO.File]::WriteAllText($bridge,$source,[Text.UTF8Encoding]::new($true))
+    Set-PrivateConsoleSignature $bridge $signer
 }
 $entries = @(Get-ChildItem -LiteralPath $engine -File -Recurse | Sort-Object FullName | ForEach-Object {
     [ordered]@{Path=[IO.Path]::GetRelativePath($engine,$_.FullName); Hash=(Get-FileHash -LiteralPath $_.FullName).Hash}
@@ -63,9 +99,36 @@ $exe = Join-Path $publish ($name+'.exe')
 foreach ($file in @(($name+'.exe'),'coreclr.dll','Microsoft.Web.WebView2.Wpf.dll','WebView2Loader.dll')) {
     if (-not [IO.File]::Exists((Join-Path $publish $file))) { throw "Missing self-contained component $file." }
 }
+if ($Mode -eq 'Private') {
+    Set-PrivateConsoleSignature (Join-Path $publish 'WIN-PCInfo.dll') $signer
+    Set-PrivateConsoleSignature $exe $signer
+}
 $zip = Join-Path $output ($name+'.zip')
 [IO.Compression.ZipFile]::CreateFromDirectory($publish,$zip,[IO.Compression.CompressionLevel]::Fastest,$true)
+if ($Mode -eq 'Private') {
+    $check = Join-Path $work 'extracted'
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$check)
+    $extracted = Join-Path $check 'WIN-PCInfo'
+    $extractedEngine = Join-Path $extracted 'engine'
+    $extractedApplication = Join-Path $extractedEngine $application
+    foreach ($file in $entries) {
+        $path = Join-Path $extractedEngine $file.Path
+        if ((Get-FileHash -LiteralPath $path).Hash -cne $file.Hash) { throw 'Extracted engine inventory mismatch.' }
+    }
+    foreach ($path in @(
+        (Join-Path $extracted 'WIN-PCInfo.exe')
+        (Join-Path $extracted 'WIN-PCInfo.dll')
+        (Join-Path $extractedEngine 'Bridge.ps1')
+        (Join-Path (Split-Path -Parent $extractedApplication) 'Start-WIN-PCInfo.ps1')
+        $extractedApplication
+    )) {
+        Assert-PrivateConsoleSignature $path $signer.Thumbprint
+    }
+    $verify = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $extractedApplication -Workflow Verify | ConvertFrom-Json)
+    if ($LASTEXITCODE -ne 0 -or $verify[-1].reasonCode -cne 'PACKAGE.VERIFIED') { throw 'Signed archive verification failed.' }
+}
 [pscustomobject][ordered]@{
     Mode=$Mode; Executable=$exe; Archive=$zip; ArchiveSha256=(Get-FileHash $zip).Hash
-    ApplicationSha256=$build.sha256; InventorySha256=(Get-FileHash $inventory).Hash
+    UnsignedApplicationSha256=$build.sha256
+    ApplicationSha256=(Get-FileHash -LiteralPath $candidate).Hash.ToLowerInvariant(); InventorySha256=(Get-FileHash $inventory).Hash
 }

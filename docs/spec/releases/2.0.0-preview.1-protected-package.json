@@ -2,7 +2,7 @@
   "kind": "win-pcinfo.protected-package-policy",
   "contractVersion": "1.0.0",
   "release": "2.0.0-preview.1",
-  "policyId": "win-pcinfo.protected-package/1.1.0",
+  "policyId": "win-pcinfo.protected-package/1.2.0",
   "envelope": {
     "magic": "WINPCPK1",
     "formatVersion": 1,
@@ -39,7 +39,7 @@
     "deterministic": true,
     "artifacts": [
       { "relativePath": "assessment-record.json", "mediaType": "application/json", "required": true, "maximumBytes": 2097152 },
-      { "relativePath": "assessment-report.html", "mediaType": "text/html", "required": true, "maximumBytes": 262144 }
+      { "relativePath": "assessment-report.html", "mediaType": "text/html", "required": true, "maximumBytes": 1048576 }
     ],
     "maximumEntryCount": 3,
     "maximumArchiveBytes": 2621440

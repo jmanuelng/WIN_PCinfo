@@ -2,7 +2,7 @@
   "kind": "win-pcinfo.recipient-sharing-policy",
   "contractVersion": "1.0.0",
   "release": "2.0.0-preview.1",
-  "policyId": "win-pcinfo.recipient-sharing/1.0.0",
+  "policyId": "win-pcinfo.recipient-sharing/1.1.0",
   "recipient": {
     "maximumRecipients": 1,
     "selectedBeforeCollection": true,
@@ -50,7 +50,7 @@
   },
   "restrictedReportExport": {
     "artifact": "assessment-report.html",
-    "maximumBytes": 262144,
+    "maximumBytes": 1048576,
     "warningAcknowledgmentRequired": true,
     "acknowledgment": "I UNDERSTAND THIS IS RESTRICTED DIAGNOSTIC EVIDENCE",
     "permanentRestrictedBanner": true,

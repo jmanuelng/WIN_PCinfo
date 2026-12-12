@@ -16,11 +16,11 @@ Assert-Equal $true (Test-Json -Json $policyJson -SchemaFile $schemaPath) `
     'the release Protected Package policy satisfies its closed schema'
 $policy = $policyJson | ConvertFrom-Json -Depth 30
 
-Assert-Equal 'win-pcinfo.protected-package/1.1.0' $policy.policyId `
+Assert-Equal 'win-pcinfo.protected-package/1.2.0' $policy.policyId `
     'package protection has one release-owned identity'
 Assert-Equal 2097152 @($policy.innerPackage.artifacts | Where-Object relativePath -eq 'assessment-record.json')[0].maximumBytes `
     'the package admits the release Assessment Contract document ceiling'
-Assert-Equal 262144 @($policy.innerPackage.artifacts | Where-Object relativePath -eq 'assessment-report.html')[0].maximumBytes `
+Assert-Equal 1048576 @($policy.innerPackage.artifacts | Where-Object relativePath -eq 'assessment-report.html')[0].maximumBytes `
     'the report retains its bounded Restricted Report Export ceiling'
 Assert-Equal 2621440 $policy.innerPackage.maximumArchiveBytes `
     'the deterministic archive has one versioned release ceiling'

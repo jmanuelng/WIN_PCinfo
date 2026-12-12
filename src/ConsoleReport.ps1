@@ -170,7 +170,7 @@ function Test-ConsoleReportBinding {
     param([Parameter(Mandatory)] $Record, [Parameter(Mandatory)][byte[]] $ReportBytes,
         [ValidateSet('','en','es')][string] $Language = '')
     try {
-        if ($ReportBytes.Length -gt 262144) { return $false }
+        if ($ReportBytes.Length -gt (Get-ProtectedPackagePolicy).innerPackage.artifacts[1].maximumBytes) { return $false }
         $text = [Text.UTF8Encoding]::new($false,$true).GetString($ReportBytes)
         if ($text -cnotmatch '^<!doctype html>\n<html lang="(en|es)" data-review="console-b">') { return $false }
         if ($Language -and $Matches[1] -cne $Language) { return $false }
@@ -609,9 +609,11 @@ function New-ConsoleReportHtml {
         Row 2 $(if ($native) {3} elseif ($domain) {1} else {4}) `
             $join "AD · $(ShowValue $domain). Entra · $(ShowValue $entra)." `
             $(if ($native) { Label 'The observed join already matches the target. It does not establish management.' 'La unión observada ya corresponde al objetivo. No confirma la administración.' }
-            else { Label 'A hybrid device cannot convert to native join through Windows Autopilot Reset.' 'Windows Autopilot Reset no convierte una unión híbrida en nativa.' }) `
+            elseif ($hybrid) { Label 'A hybrid device cannot convert to native join through Windows Autopilot Reset.' 'Windows Autopilot Reset no convierte una unión híbrida en nativa.' }
+            else { Label 'Confirm device join and user registration separately before choosing a provisioning path.' 'Confirmar por separado la unión del equipo y el registro del usuario antes de elegir el aprovisionamiento.' }) `
             (Label 'Identity team' 'Equipo de identidad') `
             $(if ($native) { Label 'Verify ownership and sign-in policies in the tenant.' 'Verificar la propiedad y las directivas de inicio de sesión en el inquilino.' }
+            elseif (!$domain -or !$entra) { Label 'Establish the current join state with the device owner and verify the tenant record before planning a reset.' 'Determinar el estado de unión con el responsable y verificar el registro en el inquilino antes de planificar un restablecimiento.' }
             else { Label 'Confirm backup, recovery and Autopilot assignment. Test native Entra join on a replacement or after a full wipe.' 'Confirmar respaldo, recuperación y asignación de Autopilot. Probar la unión nativa a Entra en otro equipo o tras un borrado completo.' }) `
             @('field:device.domain-join.state','field:device.entra-registration.type') 'family-identity'
         Row 3 $(if ($mdm) {2} else {4}) `

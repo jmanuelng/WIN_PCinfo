@@ -1,6 +1,6 @@
 # Protected Evidence Packages and viewing
 
-This tracer bullet proves that WIN-PCInfo can turn a validated synthetic Assessment Record and synthetic HTML report into one encrypted local package, reopen it, and reveal only one deliberately requested artifact. Ordinary v2 execution still stops after Preparation; this path is available only through release-owned validation fixtures and does not claim that a Product Capability or Preview Release is delivered.
+Console B uses the protected package to keep the versioned Assessment Record and its HTML report together. The private evaluation exercises this path with synthetic evidence. Signed client acceptance remains separate.
 
 ## Start with the trust boundary
 
@@ -11,9 +11,9 @@ The Local Package Protector is the Windows user who initiated the run. WIN-PCInf
 ## What finalization does
 
 1. WIN-PCInfo validates the Assessment Record against its exact Assessment Contract Set.
-2. It creates a deterministic ZIP in memory. The ZIP contains exactly `assessment-record.json`, `assessment-report.html`, and `package-manifest.json`; no plaintext archive is written to disk. Protected Package policy `1.1.0` admits at most a 2 MiB Assessment Record, 256 KiB report, and 2.5 MiB deterministic archive/plaintext envelope, with a 160-chunk ceiling derived from 16 KiB authenticated chunks.
+2. It creates a deterministic ZIP in memory. The ZIP contains exactly `assessment-record.json`, `assessment-report.html`, and `package-manifest.json`; no plaintext archive is written to disk. Protected Package policy `1.2.0` admits at most a 2 MiB Assessment Record and a 1 MiB report. The complete ZIP, including its manifest and framing, must still fit the 2.5 MiB plaintext ceiling of 160 authenticated chunks. The two individual maxima cannot be combined. If the complete package would exceed that ceiling, packaging stops without dropping evidence.
 
-Readers retain the frozen policy `1.0.0` limits for historical packages: 512 KiB Assessment Record, 256 KiB report, and 1 MiB archive/plaintext. A historical manifest cannot opt into the larger `1.1.0` limits, while a package that satisfied the older policy remains decryptable with its matching Windows-user/device key context.
+   Readers retain the frozen limits for earlier packages. Policy `1.0.0` limits the record to 512 KiB, the report to 256 KiB and plaintext to 1 MiB. Policy `1.1.0` limits the record to 2 MiB, the report to 256 KiB and plaintext to 2.5 MiB. The matching Windows account and device context are still required for local decryption. The Console viewer also verifies the exact report projection before display.
 3. The manifest records the product release, Contract Set, package policy, manifest contract, completeness, protection state, and the exact path, media type, byte length, and SHA-256 digest of each artifact. It explicitly makes no authorship or durable-tamper-evidence claim.
 4. The in-memory ZIP is encrypted in 16 KiB AES-256-GCM chunks. Every chunk receives a unique 96-bit nonce and a full 128-bit tag. The closed header and each chunk's index, lengths, and nonce are authenticated as associated data.
 5. Only provisional ciphertext is written. It is flushed to disk, closed, reopened with DPAPI, authenticated, decompressed in memory, and checked against the envelope schema, archive rules, manifest schema, digests, and Assessment Contract semantics.

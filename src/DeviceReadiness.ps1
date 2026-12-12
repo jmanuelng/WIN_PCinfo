@@ -3626,7 +3626,7 @@ function Invoke-DeviceReadinessSlice {
                     $reportUtf8Verified = [bool] $reportContract.utf8Verified
                     $reportUnicodePreservedVerified = [bool] $reportContract.unicodePreservedVerified
                     $reportRenderedCompleteness = [string] $reportContract.renderedCompleteness
-                    $reportWithinPackageBound = $reportBytes.Length -le 262144
+                    $reportWithinPackageBound = $reportBytes.Length -le (Get-ProtectedPackagePolicy).innerPackage.artifacts[1].maximumBytes
                     $reportVerified = [bool] $reportContract.verified -and $reportDeterministic -and
                         $reportWithinPackageBound -and
                         $reportText.StartsWith('<!doctype html>') -and

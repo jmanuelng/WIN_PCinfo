@@ -91,3 +91,50 @@ Assert-Equal $true ($maximumReport.Length -le 262144) `
     "all 128 registrations with every admitted text field at its maximum compose under the report/export bound (actual $($maximumReport.Length) bytes)"
 
 Write-Output 'PASS: Software Inventory composes canonical source identities and MSI states.'
+
+# Exercise the actual facts-first projection as well as the legacy HTML.
+foreach ($source in 'EvidenceWorkspace','ProtectedPackage','RecipientSharing','CertificateTrust',
+    'MicrosoftConnectivity','CrossDomainGuidance','ConsoleReport') {
+    . (Join-Path $repositoryRoot "src/$source.ps1")
+}
+$maximumInputs = @{
+    FirmwarePolicy=$firmwarePolicy
+    IdentityEnrollmentPolicy=$identityPolicy
+    AdministratorExposurePolicy=$administratorPolicy
+    EffectivePolicyPolicy=$effectivePolicy
+    ResourceDependenciesPolicy=$resourcePolicy
+    NetworkTopologyPolicy=$networkPolicy
+    SoftwareInventoryPolicy=$softwarePolicy
+    CertificateTrustPolicy=Get-CertificateTrustPolicy -ConvertFromJsonCommand $facts.convertFromJsonCommand
+    MicrosoftConnectivityPolicy=Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand $facts.convertFromJsonCommand
+}
+$consoleBytes=New-DeviceReadinessReportBytes -Record $maximumRecord -ConsoleReportLanguage en @maximumInputs
+$consoleText=[Text.Encoding]::UTF8.GetString($consoleBytes)
+$table=[regex]::Match($consoleText,'(?s)<table id="inventory">.*?</table>').Value
+Assert-Equal 128 ([regex]::Matches($table,'<tr><td>').Count) 'retain every software registration'
+Assert-Equal $true ($consoleBytes.Length -gt 262144) 'exercise the former failure case'
+Assert-Equal $true (Test-ConsoleReportInteraction $consoleText) 'offline policy stays intact at maximum inventory'
+$boundary=New-EvidenceWorkspaceValidationBoundary -ValidationRootPath (
+    Join-Path ([IO.Path]::GetTempPath()) "winpcinfo-capacity-$([guid]::NewGuid().ToString('N'))")
+try {
+    $payload=[ordered]@{
+        'assessment-record.json'=[Text.Encoding]::UTF8.GetBytes(($maximumRecord | ConvertTo-Json -Depth 60 -Compress))
+        'assessment-report.html'=$consoleBytes
+    }
+    $package=New-ProtectedEvidencePackage -DestinationDirectory $boundary.CaseRoot -Artifacts $payload `
+        -AssessmentContractSetVersion '1.14.0' -Completeness RecoverablePartial
+    Assert-Equal $true $package.verified 'maximum Console inventory is protected'
+    $opened=Read-ProtectedEvidencePackage -LiteralPath $package.packagePath
+    Assert-Equal $true $opened.verified 'maximum inventory reopens'
+    $restored=[Text.Encoding]::UTF8.GetString($opened.artifacts['assessment-record.json']) |
+        ConvertFrom-Json -Depth 60 -DateKind String
+    Assert-Equal $true (Test-ConsoleReportBinding $restored $opened.artifacts['assessment-report.html']) 'full evidence binding survives reopening'
+    $target=Join-Path $boundary.CaseRoot 'maximum.html'
+    $export=Export-RestrictedAssessmentReport -PackagePath $package.packagePath -OutputPath $target `
+        -WarningAcknowledgment 'I UNDERSTAND THIS IS RESTRICTED DIAGNOSTIC EVIDENCE'
+    Assert-Equal 'Exported' $export.state 'maximum report exports through restricted path'
+    Assert-Equal $true ([IO.File]::ReadAllText($target).Contains($table)) 'all inventory rows survive export'
+    "PASS: protected and exported 128 registrations, $($consoleBytes.Length) HTML bytes, $($payload['assessment-record.json'].Length) record bytes."
+} finally {
+    if (!(Remove-EvidenceWorkspaceValidationBoundary $boundary)) { throw 'Maximum inventory cleanup failed.' }
+}

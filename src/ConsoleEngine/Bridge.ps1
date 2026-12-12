@@ -235,6 +235,7 @@ function Invoke-ConsoleRun {
 }
 
 try {
+    # __PRIVATE_CONSOLE_GUARD__
     if ($DemoDenied -and (-not $Demo -or $Action -ne 'Run')) { throw 'Denial is a synthetic run option only.' }
     if (-not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) { throw 'IPC is required.' }
     $principal = [Security.Principal.WindowsIdentity]::GetCurrent()

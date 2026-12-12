@@ -157,6 +157,19 @@ foreach ($index in 0..($catalog.coverage.Count-1)) {
     Assert-Equal 1 ([regex]::Matches($book,'data-c="'+$index+'"').Count) 'each scope appears in one panel'
 }
 
+Assert-Equal $false $book.Contains('A hybrid device cannot convert') 'unknown join must not receive hybrid guidance'
+Assert-Equal $true $book.Contains('Establish the current join state') 'missing join prompts verification before reset'
+$initial = $catalog.observations
+foreach ($domainState in 'Workgroup','DomainJoined') {
+    $catalog.observations = @($initial) + @(
+        [pscustomobject]@{fieldId='field:device.domain-join.state';subjectId='subject:device:primary';valueState='ObservedValue';value=$domainState;provenanceId='provenance:fixture'}
+        [pscustomobject]@{fieldId='field:device.entra-registration.type';subjectId='subject:device:primary';valueState='ObservedValue';value='EntraJoined';provenanceId='provenance:fixture'}
+    )
+    $joinReport = New-ConsoleReportHtml -Record $catalog -TechnicalHtml '<body></body>' -Language en
+    Assert-Equal ($domainState -eq 'DomainJoined') $joinReport.Contains('A hybrid device cannot convert') 'only hybrid join receives hybrid guidance'
+    Assert-Equal ($domainState -eq 'Workgroup') $joinReport.Contains('Keep the native Entra join') 'existing native join stays in place'
+}
+
 $boundary = New-EvidenceWorkspaceValidationBoundary -ValidationRootPath (
     Join-Path ([IO.Path]::GetTempPath()) "winpcinfo-report-$([guid]::NewGuid().ToString('N'))")
 try {
