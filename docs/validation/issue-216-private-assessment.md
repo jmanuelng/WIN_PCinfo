@@ -18,7 +18,7 @@ $build = & ./build/BuildConsole.ps1 -Mode Private -Offline -SigningThumbprint $a
 
 ## What to verify on the client
 
-These are source capabilities and limits. **Every real-device check below remains unverified.** Check missing, denied, unsupported, partial and unattempted scopes separately from observed absence. Keep raw values in the private record.
+These are source capabilities and limits. **The required Windows 11 demonstration remains outstanding.** Check missing, denied, unsupported, partial and unattempted scopes separately from observed absence. Keep raw values in the private record.
 
 | Area | Compare with the source | Remaining deployment questions |
 | --- | --- | --- |
@@ -35,7 +35,17 @@ For progressive Zero Trust, validate recovery and reporting first. Establish a p
 
 ## Engineering verification
 
-The first private attempt stopped before signing because the approved signing prerequisite was unavailable. No real assessment ran. The signing path has negative and bookkeeping coverage only. A positive signature check on the actual build remains required. Do not use an unsigned copy for acquisition.
+The initial attempt stopped before signing because the approved signing prerequisite was unavailable. That checkpoint is historical. Do not use an unsigned copy for acquisition.
+
+### Signed private checkpoint
+
+Revision `68874fb` passed extracted signature checks and a private Local Only engineering exercise. The exercise covered decline and fresh consent, progress, cancellation, protected packaging, two viewing cycles, restricted HTML export and comparison of report rows with the protected record. The required export warning is the only addition to the HTML. Keep the build, performance measurements, captures, findings and result private.
+
+An already elevated launch now explains the loss of standard user evidence before consent. A missing application or certificate inventory is explicitly unavailable. Do not interpret it as an empty list or use a privileged identity in place of the assessment user. An elevated run cannot validate the interactive UAC refusal path. The negative fixture remains separate.
+
+The Task Scheduler correction recognizes the specific missing-registration exception translated by PowerShell. The reviewed privilege worker digest includes that change. Existing process, instance, ownership and journal checks still apply. A successful later run cannot retroactively establish cleanup of an earlier invocation.
+
+### Prior controlled checks
 
 - The legacy software fixture fit in 208,407 bytes. Before the correction its Console projection took 792,326 bytes for 128 registrations, exceeding the former 262,144-byte limit. The new regression retains all 128 registrations, protects the 1,460,257-byte record and 792,427-byte HTML report, reopens the package, regenerates the report exactly and verifies the complete inventory in the warned export. This tests the maximum software fixture, not simultaneous maximum inputs in every domain.
 - [Package policy 1.2.0](../protected-evidence-package.md) keeps the existing combined plaintext ceiling, encryption, authenticated chunk count, exact artifact set and local account binding. HTML may use up to 1 MiB within that ceiling. Restricted export uses the same input limit. The paired maximum-size record and maximum-size HTML cannot fit together. Their combination fails closed. Both older package policies keep their original limits. The two approved facts-first examples still verified. The earlier pre-redesign projection still needs its originating viewer.
@@ -44,4 +54,4 @@ The first private attempt stopped before signing because the approved signing pr
 - The refreshed documentation changed the governing resource digest. Final synthetic engine `7564c3b093bcad0e2e19862480fb3e068ad5494d89b8b3a1dbefd541f9d81f21` and evaluation ZIP `86355ee9f98eaaeb35ae4b6e191d33caa9473d6a8fe9e45f8f5e4cf5e7e91b4d` passed extracted engine verification. The published WPF assembly declined before collection, restarted, selected Local Only and completed in 23.1 seconds. Two protected viewing cycles completed by 35.2 seconds with unchanged ciphertext and no registered plaintext residue. All 307 observation values or absence states, sources and all 99 checks matched. The two resource qualification checks passed on the final engine. These timings are observations of individual synthetic runs.
 - The repository checker from the primary checkout found one inherited metadata discrepancy. This recovery branch has ISC in the npm metadata and its lockfile while the documented license is MIT. No licensing files were changed. The earlier [cleanup hold](issue-213-recovery-baseline.md) remains attached to the original invocation. None of these runs proves its cleanup.
 
-The next acceptance gate remains the first signed, authorized Local Only assessment and an owner-reviewed migration decision. Evidence expansion comes after that decision.
+The next acceptance gate remains an authorized Local Only demonstration on Windows 11 from a standard user session and an owner-reviewed migration decision. Evidence expansion comes after that decision.
