@@ -100,11 +100,14 @@ function Test-ConsoleReportInteraction {
     param([string]$Html)
     $tag = Get-ConsoleReportScript
     $policy = Get-ConsoleReportPolicy
+    # Check actual tag attributes, never the escaped evidence text between
+    # tags. Diagnostic strings may legitimately contain "src=" or "onerror=".
+    if ($Html -match '(?is)<body>.*<style\b') { return $false }
     $Html.Contains($policy) -and $Html.Contains($tag) -and
         $Html.IndexOf($policy,[StringComparison]::Ordinal) -lt $Html.IndexOf('</head>',[StringComparison]::Ordinal) -and
         [regex]::Matches($Html,'(?i)<script\b').Count -eq 1 -and
         [regex]::Matches($Html,'(?i)</script\s*>').Count -eq 1 -and
-        $Html -notmatch '(?i)<(?:base|link|object|embed|svg|form)\b|http-equiv\s*=\s*["'']?refresh|\s(?:src|srcset)\s*=|href="(?!#)'
+        $Html -notmatch '(?i)<(?:base|link|object|embed|svg|form)\b|<[^>]*\s(?:http-equiv\s*=\s*["'']?refresh|(?:src|srcset|style)\s*=|href\s*=\s*(?!"#))'
 }
 
 function Test-ConsoleReportBinding {
@@ -142,7 +145,7 @@ function Get-ConsoleReportStyle {
 <style>
 *{box-sizing:border-box}
 :root{font:16px/1.5 "Segoe UI",system-ui,sans-serif;color:#142d4b;background:white;scroll-padding-top:7rem;--blue:#075bc8;--dim:#425d80;--line:#d6e1ef}
-body{max-width:1470px;margin:0 auto;padding:0 3% 3rem;overflow-wrap:anywhere}
+body{max-width:1470px;margin:0 auto;padding:0 3% 3rem;overflow-wrap:anywhere;background:white}
 a{color:#064da7;text-underline-offset:3px}
 a:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid #b15400;outline-offset:2px}
 :target{outline:3px solid #b15400;background:#fff4da}
@@ -348,10 +351,10 @@ function New-ConsoleReportHtml {
     $rows = @(
         Row 6 $(if ($drive) {0} else {2}) `
             (Label 'Prove first-day access' 'Verificar el acceso del primer día') `
-            "$(Label 'Mapped drive' 'Unidad asignada') · $(ShowValue $drive). VPN · $(ShowValue $vpn)." `
+            "$(Label 'Mapped drive' 'Unidad asignada') · $(ShowValue $drive) &nbsp; · &nbsp; VPN · $(ShowValue $vpn)" `
             (Label 'A mapping cannot prove access. VPN and certificate dependencies need a separate test.' 'La asignación no confirma el acceso. Hay que probar por separado las dependencias de VPN y certificados.') `
             (Label 'Network team + user' 'Redes y usuario') `
-            (Label 'Sign in from home on a pilot PC. Open a test file from the required share and confirm the printer works. Keep a fallback device.' 'Iniciar sesión desde casa en un equipo piloto. Abrir un archivo de prueba en el recurso requerido y comprobar la impresora. Conservar un equipo de respaldo.') `
+            (Label 'Sign in from home on a pilot PC. Open a test file from the required share and test any required printer. Keep a fallback device.' 'Iniciar sesión desde casa en un equipo piloto. Abrir un archivo de prueba en el recurso requerido y probar las impresoras necesarias. Conservar un equipo de respaldo.') `
             @('field:resource.mapped-drive.local-name','field:network.vpn.name') 'family-resource'
         Row 2 $(if ($native) {3} elseif ($domain) {1} else {4}) `
             $join "AD · $(ShowValue $domain). Entra · $(ShowValue $entra)." `
@@ -383,13 +386,13 @@ function New-ConsoleReportHtml {
             @('field:connectivity.http.state') 'family-connectivity'
         Row 5 $(if ($apps) {1} else {2}) `
             (Label 'Test application delivery' 'Probar la distribución de aplicaciones') `
-            (Label "$apps software display names observed." "$apps nombres de aplicaciones observados.") `
+            (Label "Observed software display names · $apps" "Nombres de aplicaciones observados · $apps") `
             (Label 'Registrations can overlap and do not prove entitlement or reinstall success.' 'Los registros pueden solaparse y no demuestran derechos de uso ni reinstalación correcta.') `
             (Label 'Application owner' 'Responsable de aplicaciones') `
             (Label 'Reinstall a required application on the pilot and test launch as a standard user.' 'Reinstalar una aplicación necesaria en el piloto y probarla como usuario estándar.') `
             @('field:software.registry.display-name','field:software.msi.display-name','field:software.msix.display-name') 'family-software'
         Row 8 2 (Label 'Verify certificate delivery' 'Verificar la distribución de certificados') `
-            (Label "$certs certificate matches observed." "$certs coincidencias de certificados observadas.") `
+            (Label "Observed certificate matches · $certs" "Coincidencias de certificados observadas · $certs") `
             (Label 'A local certificate does not establish a VPN dependency or prove that renewal will work.' 'Un certificado local no confirma una dependencia de VPN ni garantiza la renovación.') `
             'PKI' (Label 'Identify required credentials and test fresh enrollment and renewal. Never copy private keys.' 'Identificar las credenciales necesarias y probar la inscripción y renovación. No copiar claves privadas.') `
             @('field:certificate.presence') 'family-certificate'

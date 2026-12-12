@@ -1058,15 +1058,25 @@ function Test-AssessmentReportContract {
             $text = $text.Replace((Get-ConsoleReportScript), '')
         }
     }
+    # Only scan markup in the Console body. Observations are encoded text
+    # and can contain strings such as "src=", "url(" or "onerror=". Keep
+    # the entire head in scope for styles and other resource references.
+    $activeHtml = $text
+    if ($interactionVerified -and $text.Contains('data-review="console-b"')) {
+        $bodyIndex = $text.IndexOf('<body>',[StringComparison]::Ordinal)
+        if ($bodyIndex -lt 0) { return [pscustomobject]$result }
+        $activeHtml = $text.Substring(0,$bodyIndex) +
+            [regex]::Replace($text.Substring($bodyIndex),'(?<=>)[^<]+(?=<)','')
+    }
     $result.offlineSafeVerified = (
         $interactionVerified -and
         $text.Contains('<meta charset="utf-8">') -and
-        $text -notmatch '(?i)<script\b' -and
-        $text -notmatch '(?i)\son[a-z]+\s*=' -and
-        $text -notmatch '(?i)\b(?:src|href)\s*=\s*"(?:https?:|//)' -and
-        $text -notmatch '(?i)<(?:img|iframe|audio|video)\b' -and
-        $text -notmatch '(?i)@import' -and
-        $text -notmatch '(?i)url\s*\('
+        $activeHtml -notmatch '(?i)<script\b' -and
+        $activeHtml -notmatch '(?i)\son[a-z]+\s*=' -and
+        $activeHtml -notmatch '(?i)\b(?:src|href)\s*=\s*"(?:https?:|//)' -and
+        $activeHtml -notmatch '(?i)<(?:img|iframe|audio|video)\b' -and
+        $activeHtml -notmatch '(?i)@import' -and
+        $activeHtml -notmatch '(?i)url\s*\('
     )
     $navigationLabels = @(
         '>Executive summary<',
