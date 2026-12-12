@@ -972,6 +972,25 @@ function Test-AssessmentReportBytesEqual {
     [System.Linq.Enumerable]::SequenceEqual($Left, $Right)
 }
 
+function Get-AssessmentReportNetworkMode {
+    param([Parameter(Mandatory)]$Record)
+
+    # A catalog identifies possible targets. Use the accepted record to
+    # distinguish the Local Only case from an interrupted or absent source.
+    $scopes = @($Record.coverage | Where-Object scopeId -like 'scope:connectivity.*')
+    $local = @($scopes | Where-Object {
+        $_.state -eq 'NotAttempted' -and $_.PSObject.Properties['reasonCode'] -and
+        $_.reasonCode -eq 'CONNECTIVITY.LOCAL_ONLY_NOT_ATTEMPTED'
+    })
+    $endpoints = @($Record.observations | Where-Object fieldId -eq 'field:connectivity.endpoint-id')
+    if ($local.Count) {
+        if ($local.Count -ne $scopes.Count -or $endpoints.Count) { return 'Unknown' }
+        return 'LocalOnly'
+    }
+    if ($endpoints.Count -and $scopes.Count) { return 'MicrosoftConnectivityEnabled' }
+    'Unknown'
+}
+
 function Test-AssessmentReportContract {
     param(
         [Parameter(Mandatory)] [byte[]] $ReportBytes,
@@ -1032,7 +1051,15 @@ function Test-AssessmentReportContract {
     ) | Where-Object { $text.Contains($_) } | Measure-Object | Select-Object -ExpandProperty Count
     $result.categorySeparationVerified = $result.categorySeparationVerified -eq 8
 
+    $interactionVerified = $true
+    if ($text.Contains('data-review="console-b"')) {
+        $interactionVerified = Test-ConsoleReportInteraction -Html $text
+        if ($interactionVerified) {
+            $text = $text.Replace((Get-ConsoleReportScript), '')
+        }
+    }
     $result.offlineSafeVerified = (
+        $interactionVerified -and
         $text.Contains('<meta charset="utf-8">') -and
         $text -notmatch '(?i)<script\b' -and
         $text -notmatch '(?i)\son[a-z]+\s*=' -and
@@ -1047,9 +1074,7 @@ function Test-AssessmentReportContract {
         '>Diagnostics<',
         '>Evidence and provenance<'
     )
-    # This report is intentionally plain HTML: without script hooks, positive
-    # tabindex overrides, or access keys, the navigation stays predictable for
-    # keyboard users and cannot create a custom focus trap.
+    # Both formats preserve native links to the canonical evidence without JS.
     $result.keyboardNavigationVerified = (
         $text.Contains('Skip to report content') -and
         $text.Contains('<nav aria-label="Primary report navigation">') -and
@@ -1194,7 +1219,8 @@ function New-DeviceReadinessReportBytes {
         [Parameter()] $CertificateTrustPolicy,
         [Parameter()] $MicrosoftConnectivityPolicy,
         [Parameter()][ValidateSet('Original','ReRendered','ReEvaluated')][string]$DerivationKind = 'Original',
-        [Parameter()][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceReportSha256
+        [Parameter()][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceReportSha256,
+        [Parameter()][ValidateSet('', 'en', 'es')][string] $ConsoleReportLanguage = ''
     )
 
     if (($DerivationKind -ne 'Original') -ne (-not [string]::IsNullOrEmpty($SourceReportSha256))) {
@@ -1758,12 +1784,25 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
         if($null -eq $MicrosoftConnectivityPolicy){throw 'Microsoft Connectivity guidance requires its frozen policy definition.'}
         $inspectionFinding=@($Record.findings|Where-Object ruleId -eq 'rule:microsoft-connectivity.tls-inspection/1.0.0')[0]
         $connectivityCoverage=@($Record.coverage|Where-Object scopeId -in @($MicrosoftConnectivityPolicy.scopes.scopeId))
-        $endpointRows=@($MicrosoftConnectivityPolicy.endpoints|ForEach-Object {
-            '<li><strong>'+[Net.WebUtility]::HtmlEncode([string]$_.service)+'</strong>: '+
-                [Net.WebUtility]::HtmlEncode([string]$_.dnsName)+':'+[Net.WebUtility]::HtmlEncode([string]$_.port)+
-                ' ('+[Net.WebUtility]::HtmlEncode([string]$_.uri)+') using '+
-                [Net.WebUtility]::HtmlEncode([string]$_.http.method)+'</li>'
-        })
+        $networkMode = Get-AssessmentReportNetworkMode -Record $Record
+        $targetSection = if ($networkMode -eq 'LocalOnly') {
+            '<p>Local Only. No targets were approved. Zero assessment network requests were attempted.</p>'
+        } elseif ($networkMode -eq 'MicrosoftConnectivityEnabled') {
+            $endpointIds = @($Record.observations | Where-Object {
+                $_.fieldId -eq 'field:connectivity.endpoint-id' -and $_.valueState -eq 'ObservedValue'
+            } | ForEach-Object { [string]$_.value })
+            $endpointRows = @($MicrosoftConnectivityPolicy.endpoints | Where-Object {
+                $endpointIds -ccontains [string]$_.endpointId
+            } | ForEach-Object {
+                '<li><strong>'+[Net.WebUtility]::HtmlEncode([string]$_.service)+'</strong>: '+
+                    [Net.WebUtility]::HtmlEncode([string]$_.dnsName)+':'+[Net.WebUtility]::HtmlEncode([string]$_.port)+
+                    ' ('+[Net.WebUtility]::HtmlEncode([string]$_.uri)+') using '+
+                    [Net.WebUtility]::HtmlEncode([string]$_.http.method)+'</li>'
+            })
+            if ($endpointRows.Count) {
+                '<h3>Exact generic targets approved before collection</h3><ul>'+($endpointRows -join '')+'</ul>'
+            }
+        } else { '<p>Network approval could not be established from the available evidence.</p>' }
         $resultRows=@($Record.subjects|Where-Object subjectId -like 'subject:connectivity-endpoint:*'|ForEach-Object {
             $subjectId=[string]$_.subjectId
             $items=@($observationsBySubject[$subjectId].ToArray())
@@ -1778,7 +1817,7 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
 <p>DNS, TCP, TLS negotiation, offline certificate-chain evaluation, Windows proxy behavior, bounded HTTP metadata, and enrollment-discovery evidence are separate observations. A failure in one layer is not relabeled as a failure in another.</p>
 <p>The separate DNS/TCP/TLS and chain fields describe the direct path. HTTP state describes the selected direct or static-proxy HEAD path: CertificateChainInvalid preserves that path's certificate rejection; TlsAuthenticationFailed preserves other TLS authentication failures. These do not overwrite direct-path evidence or imply a tenant authorization result.</p>
 <p>Approval binds the active Windows resolver choice and a private snapshot of visible active-interface DNS servers and current-user static proxy routes. Each new protocol operation checks that snapshot again. Changed or unavailable context stops new requests. Automatic PAC/WPAD, WinHTTP/service proxy context and tenant-specific resolver policy are not inferred. Windows owns name resolution; the count describes logical protocol attempts, not packets or all delegated resolver traffic.</p>
-<h3>Exact generic targets approved before collection</h3><ul>$($endpointRows -join '')</ul>
+$targetSection
 <details><summary>Restricted per-endpoint connectivity evidence</summary><ul>$($resultRows -join '')</ul></details>
 <p>TLS inspection is Confirmed only with independent proxy-policy and certificate-path corroboration; Suspected, NotObservedWithinCompletedTests, and Indeterminate remain distinct. A certificate difference alone is not confirmation.</p>
 <p>The probes send no credentials, tenant identifier, collected evidence, cookies, or request body; follow no redirects; perform no packet capture; and change no network setting. Local Only materializes no endpoint and performs zero outbound requests.</p>
@@ -1868,10 +1907,7 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
                 'All admitted coverage scopes completed, but the report still preserves bounded platform limitations and confidence notes.'
             })
         $(if ($null -ne $MicrosoftConnectivityPolicy -and
-                @($Record.coverage | Where-Object scopeId -eq 'scope:microsoft-connectivity.tcp').Count -gt 0 -and
-                @($Record.observations | Where-Object {
-                    $_.fieldId -like 'field:microsoft-connectivity.endpoint*'
-                }).Count -eq 0) {
+                (Get-AssessmentReportNetworkMode -Record $Record) -eq 'LocalOnly') {
                 'The approved network behavior was Local Only, so Microsoft service reachability was not attempted and remains separate from local device findings.'
             }
             else {
@@ -2143,6 +2179,9 @@ $crossDomainSection
         '</dd>(?=\s*(?:<d[td]\b|</dl>))',
         '</p>(?=\s*(?:<(?:p|h[1-6]|ul|ol|dl|div|details|section|aside|nav|table)\b|</(?:body|div|section|header|main)>))'
     )){$html=[regex]::Replace($html,$pattern,'')}
+    if ($ConsoleReportLanguage) {
+        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage
+    }
     # Return the bounded buffer as one value. Enumerating each byte through
     # PowerShell created a boxed pipeline object per byte and a second buffer.
     ,([System.Text.UTF8Encoding]::new($false).GetBytes($html.Replace("`r`n", "`n")))
@@ -2448,7 +2487,8 @@ function Invoke-DeviceReadinessSlice {
         [Parameter(Mandatory)] [string] $PlanDigest,
         [Parameter(Mandatory)] $ConvertFromJsonCommand,
         [Parameter(Mandatory)] $ConvertToJsonCommand,
-        [Parameter(Mandatory)] $TestJsonCommand
+        [Parameter(Mandatory)] $TestJsonCommand,
+        [Parameter()][ValidateSet('', 'en', 'es')][string] $ConsoleReportLanguage = ''
     )
 
     $isDeviceFixture = -not [string]::IsNullOrWhiteSpace($LiteralPath)
@@ -3494,7 +3534,7 @@ function Invoke-DeviceReadinessSlice {
                         throw $stop
                     }
                     if ($null -ne $consoleTransport) { $consoleTransport.Value.State.ConsoleStep='Protecting' }
-                    [byte[]]$reportBytes = New-DeviceReadinessReportBytes -Record $record `
+                    [byte[]]$reportBytes = New-DeviceReadinessReportBytes -Record $record -ConsoleReportLanguage $ConsoleReportLanguage `
                         -FirmwarePolicy $(if ($null -ne $firmwareCollector) {
                             $firmwarePolicy
                         } else { $null }) `
@@ -3530,8 +3570,11 @@ function Invoke-DeviceReadinessSlice {
                             [string] $resourceScenario -eq 'LongUnicode' -or
                             [string] $certificateScenario -eq 'Unicode' -or
                             [string] $connectivityScenario -eq 'Unicode')
+                    if ($ConsoleReportLanguage -and -not $reportText.Contains('data-review="console-b"')) {
+                        throw 'Missing Console B report.'
+                    }
                     $reportDeterministic = Test-AssessmentReportBytesEqual `
-                        -Left ([byte[]] (New-DeviceReadinessReportBytes -Record $record `
+                        -Left ([byte[]] (New-DeviceReadinessReportBytes -Record $record -ConsoleReportLanguage $ConsoleReportLanguage `
                             -FirmwarePolicy $(if ($null -ne $firmwareCollector) {
                                 $firmwarePolicy
                             } else { $null }) `
@@ -3640,6 +3683,12 @@ function Invoke-DeviceReadinessSlice {
                             $reportText.Contains('A failure in one layer is not relabeled as a failure in another') -and
                             $reportText.Contains('Local Only materializes no endpoint and performs zero outbound requests') -and
                             $reportText.Contains('do not test a tenant-specific enrollment CNAME')
+                        if ($connectivityCollector.payload.networkBehavior -eq 'LocalOnly') {
+                            $reportVerified = $reportVerified -and
+                                $reportText.Contains('No targets were approved. Zero assessment network requests were attempted.') -and
+                                -not $reportText.Contains('Exact generic targets approved before collection') -and
+                                $connectivityCollector.payload.outboundRequestCount -eq 0
+                        }
                         $reportVerified=$reportVerified -and
                             $reportText.Contains('Cross-domain findings and cautious migration path') -and
                             $reportText.Contains('Ordered Microsoft Zero Trust migration path') -and

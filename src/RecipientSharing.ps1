@@ -942,8 +942,19 @@ function Export-RestrictedAssessmentReport {
             # write and an exact identity check; failure never guesses a path.
             $stream = New-EvidenceWorkspaceOwnedWriteStream -LiteralPath $partialPath
             $partialIdentity = Get-EvidenceWorkspaceOwnedStreamIdentity -Stream $stream
+            # Console B needs a valid head for UTF-8 and its hash-pinned
+            # content policy. Keep the warning first in the document body.
+            # Legacy exports retain their historical prefix and bytes.
+            $offset = 0
+            $header = [Text.Encoding]::ASCII.GetString($reportBytes, 0, [Math]::Min(512, $reportBytes.Length))
+            if ($header.StartsWith('<!doctype html>') -and $header.Contains('data-review="console-b"')) {
+                $body = [Text.Encoding]::ASCII.GetString($reportBytes).IndexOf('<body>',[StringComparison]::Ordinal)
+                if ($body -lt 0) { throw 'Invalid report body.' }
+                $offset = $body + '<body>'.Length
+                $stream.Write($reportBytes, 0, $offset)
+            }
             $stream.Write($bannerBytes, 0, $bannerBytes.Length)
-            $stream.Write($reportBytes, 0, $reportBytes.Length)
+            $stream.Write($reportBytes, $offset, $reportBytes.Length - $offset)
             if ($SyntheticInterruption -eq 'AfterWrite') {
                 throw [System.OperationCanceledException]::new(
                     'Synthetic interruption after restricted report write.'

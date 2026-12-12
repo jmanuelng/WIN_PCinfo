@@ -37,6 +37,7 @@ $sourcePaths = @(
     'src/EvidenceWorkspace.ps1'
     'src/RecipientSharing.ps1'
     'src/ProtectedPackage.ps1'
+    'src/ConsoleReport.ps1'
     'src/DeviceReadiness.ps1'
     'src/RunLifecycle.ps1'
     'src/LaunchEngine.ps1'
