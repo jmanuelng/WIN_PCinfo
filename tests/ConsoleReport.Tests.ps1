@@ -1,0 +1,137 @@
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $repositoryRoot 'src/Contracts.ps1')
+. (Join-Path $repositoryRoot 'src/ContractValidator.ps1')
+foreach ($source in @('RuntimeCompatibility', 'ProcessSupervisor',
+    'EvidenceWorkspace','RecipientSharing','ProtectedPackage','ConsoleReport','DeviceReadiness',
+    'FirmwareReadiness','IdentityEnrollment','AdministratorExposure','EffectivePolicy','ResourceDependencies',
+    'NetworkTopology','SoftwareInventory','CertificateTrust','MicrosoftConnectivity','SoftwareRecognition','CrossDomainGuidance')) {
+    . (Join-Path $repositoryRoot "src/$source.ps1")
+}
+
+$convertFromJson = $ExecutionContext.InvokeCommand.GetCommand(
+    'ConvertFrom-Json', [System.Management.Automation.CommandTypes]::Cmdlet
+)
+$convertToJson = $ExecutionContext.InvokeCommand.GetCommand(
+    'ConvertTo-Json', [System.Management.Automation.CommandTypes]::Cmdlet
+)
+$testJson = $ExecutionContext.InvokeCommand.GetCommand(
+    'Test-Json', [System.Management.Automation.CommandTypes]::Cmdlet
+)
+
+$policy = Get-DeviceReadinessPolicy -ConvertFromJsonCommand $convertFromJson
+$collector = Invoke-ApprovedCollectorProcess -OperationId ([string] $policy.collector.operationId) `
+    -DeviceReadinessScenario 'Complete'
+$evidence = ConvertTo-NormalizedDeviceReadinessEvidence -Payload $collector.PrivatePayload
+$record = New-DeviceReadinessAssessmentRecord -RunId 'run:report:test' -Evidence $evidence `
+    -CollectorResult $collector -Policy $policy -ValidationFixture $true
+$recordBytes = [System.Text.UTF8Encoding]::new($false).GetBytes(
+    (& $convertToJson -InputObject $record -Compress -Depth 30)
+)
+$validation = Test-AssessmentContract -Utf8Bytes $recordBytes `
+    -ConvertFromJsonCommand $convertFromJson -TestJsonCommand $testJson
+$baseRecord = Complete-ValidatedDeviceReadinessAssessmentRecord `
+    -ValidatedRecord $record -Policy $policy -ContractValidation $validation
+
+# The compact renderer is exercised on a controlled record with the full
+# policy set. No authentication, live probes or real device data are used.
+$inputs = @{
+    FirmwarePolicy = Get-FirmwareReadinessPolicy -ConvertFromJsonCommand $convertFromJson
+    IdentityEnrollmentPolicy = Get-IdentityEnrollmentPolicy -ConvertFromJsonCommand $convertFromJson
+    AdministratorExposurePolicy = Get-AdministratorExposurePolicy -ConvertFromJsonCommand $convertFromJson
+    EffectivePolicyPolicy = Get-EffectivePolicyPolicy -ConvertFromJsonCommand $convertFromJson
+    ResourceDependenciesPolicy = Get-ResourceDependenciesPolicy -ConvertFromJsonCommand $convertFromJson
+    NetworkTopologyPolicy = Get-NetworkTopologyPolicy -ConvertFromJsonCommand $convertFromJson
+    SoftwareInventoryPolicy = Get-SoftwareInventoryPolicy -ConvertFromJsonCommand $convertFromJson
+    CertificateTrustPolicy = Get-CertificateTrustPolicy -ConvertFromJsonCommand $convertFromJson
+    MicrosoftConnectivityPolicy = Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand $convertFromJson
+}
+
+
+$networkPolicy = $inputs.MicrosoftConnectivityPolicy
+foreach ($mode in 'LocalOnly','MicrosoftConnectivityEnabled') {
+    # The collector's actual fixture output provides the network facts. This
+    # projection test is intentionally distinct from full record admission.
+    $probe = Invoke-MicrosoftConnectivityCollection -Policy $networkPolicy -NetworkBehavior $mode `
+        -ValidationScenario DirectOutbound
+    $projection = [pscustomobject]@{
+        coverage = $probe.payload.scopeStates
+        observations = @($probe.payload.endpointResults | ForEach-Object {
+            [pscustomobject]@{fieldId='field:connectivity.endpoint-id';valueState='ObservedValue';value=$_.endpointId}
+        })
+    }
+    Assert-Equal $mode (Get-AssessmentReportNetworkMode -Record $projection) 'the catalog cannot confer approval'
+    if ($mode -eq 'LocalOnly') {
+        Assert-Equal 0 $probe.payload.outboundRequestCount 'local selection blocks even an enabled fixture'
+        Assert-Equal 0 $projection.observations.Count 'no service targets admitted'
+        $projection.observations = @([pscustomobject]@{fieldId='field:connectivity.endpoint-id'})
+        Assert-Equal 'Unknown' (Get-AssessmentReportNetworkMode -Record $projection) 'contradictory evidence cannot establish approval'
+    } else {
+        Assert-Equal 3 $projection.observations.Count 'the enabled fixture retains the three approved service targets'
+    }
+}
+
+$attack = '<img src=x onerror=alert(1)> </script> url() & España'
+$variant = $baseRecord | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40 -DateKind String
+($variant.observations | Where-Object fieldId -eq 'field:device.model').value = $attack
+foreach ($lang in 'en','es') {
+    $report = New-DeviceReadinessReportBytes -Record $variant -ConsoleReportLanguage $lang @inputs
+    $text = [Text.Encoding]::UTF8.GetString($report)
+    $contract = Test-AssessmentReportContract -ReportBytes $report -Record $variant -ExpectUnicode $true
+    Assert-Equal $true $contract.verified 'reviewed code and text-only observation accepted'
+    Assert-Equal $true $text.Contains([Net.WebUtility]::HtmlEncode($attack)) 'hostile markup stays text'
+    Assert-Equal $false $text.Contains($attack) 'no raw HTML from observed fields'
+    Assert-Equal $true $text.Contains('<html lang="'+$lang+'" data-review="console-b">') 'independent report locale'
+    Assert-Equal $true $text.Contains('<details id="technical" tabindex="-1" open>') 'script-free appendix is visible'
+    Assert-Equal 8 ([regex]::Matches($text,'<article id="area[1-8]"').Count) 'eight advisory areas'
+    foreach ($link in [regex]::Matches($text,'href="#([^"]+)"')) {
+        Assert-Equal $true $text.Contains('id="'+$link.Groups[1].Value+'"') 'internal link resolves'
+    }
+    Assert-Equal $true (Test-ConsoleReportBinding -Record $variant -ReportBytes $report) 'byte-for-byte deterministic reopen'
+    Assert-Equal $false (Test-ConsoleReportBinding -Record $baseRecord -ReportBytes $report) 'mismatched record rejected'
+    foreach ($invalid in @(
+        $text.Replace('<script>', '<script>void 0;'),
+        $text.Replace('</body>', '<script></script></body>'),
+        $text.Replace('<body>', '<body onload="alert(1)">'),
+        $text.Replace('<body>', '<body><img src="https://example.invalid/">'),
+        $text.Replace("script-src 'sha256-", "script-src 'sha384-"),
+        $text.Replace('Content-Security-Policy','Blocked')
+    )) {
+        if ($invalid -ceq $text) { throw 'Missing test mutation' }
+        $bad = Test-AssessmentReportContract -ReportBytes ([Text.Encoding]::UTF8.GetBytes($invalid)) `
+            -Record $variant -ExpectUnicode $true
+        Assert-Equal $false $bad.verified 'unapproved script, handler, resource or policy rejected'
+    }
+}
+
+$boundary = New-EvidenceWorkspaceValidationBoundary -ValidationRootPath (
+    Join-Path ([IO.Path]::GetTempPath()) "winpcinfo-report-$([guid]::NewGuid().ToString('N'))")
+try {
+    $report = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage es @inputs
+    $artifacts = [ordered]@{
+        'assessment-record.json' = [Text.Encoding]::UTF8.GetBytes(($baseRecord | ConvertTo-Json -Depth 40 -Compress))
+        'assessment-report.html' = $report
+    }
+    $package = New-ProtectedEvidencePackage -DestinationDirectory $boundary.CaseRoot -Artifacts $artifacts `
+        -AssessmentContractSetVersion '1.0.0' -Completeness Complete
+    Assert-Equal $true $package.verified 'protected package accepted'
+    $path = Join-Path $boundary.CaseRoot 'restricted.html'
+    $export = Export-RestrictedAssessmentReport -PackagePath $package.packagePath -OutputPath $path `
+        -WarningAcknowledgment 'I UNDERSTAND THIS IS RESTRICTED DIAGNOSTIC EVIDENCE'
+    Assert-Equal 'Exported' $export.state 'the explicit export preserves the interactive report'
+    $text = [IO.File]::ReadAllText($path)
+    Assert-Equal $true $text.StartsWith('<!doctype html>') 'standards mode and content policy precede body'
+    Assert-Equal $true $text.Contains('<body><div id="winpcinfo-restricted-evidence"') 'permanent banner leads body'
+    Assert-Equal $true $text.Contains((Get-ConsoleReportScript)) 'reviewed code remains unchanged'
+    Assert-Equal $true $text.Contains((Get-ConsoleReportPolicy)) 'approved script hash survives export'
+}
+finally {
+    if (-not (Remove-EvidenceWorkspaceValidationBoundary $boundary)) { throw 'Export cleanup failed' }
+}
+Write-Output 'PASS: Console B network projection, offline HTML, language, binding, untrusted data and restricted export.'
