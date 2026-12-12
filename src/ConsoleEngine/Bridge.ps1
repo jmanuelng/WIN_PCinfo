@@ -1,0 +1,272 @@
+# WIN-PCInfo Console's private, one-run child process. The host holds verified
+# engine files open and sends consent only for the options it displayed.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [ValidateSet('Run','Open')] [string] $Action,
+    [Parameter(Mandatory)] [string] $Application,
+    [Parameter(Mandatory)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $ApplicationSha256,
+    [string] $Folder,
+    [string] $Package,
+    [ValidateSet('LocalOnly','MicrosoftConnectivityEnabled')] [string] $Network = 'LocalOnly',
+    [ValidateSet('en','es')] [string] $Language = 'en',
+    [switch] $Demo
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$encoding = [Text.UTF8Encoding]::new($false, $true)
+[Console]::InputEncoding = $encoding
+[Console]::OutputEncoding = $encoding
+$control = [IO.StreamReader]::new([Console]::OpenStandardInput(), $encoding, $false, 256)
+$failure = 'Integrity'
+
+function Write-ConsoleEvent {
+    param([string] $Kind, [string] $Message = '', [int] $Percent = -1,
+          [string] $File = '', [bool] $Gaps = $false)
+    $eventData = [ordered]@{
+        kind=$Kind; message=$Message; percent=$Percent; package=$File; gaps=$Gaps
+    }
+    [Console]::Out.WriteLine((Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject $eventData -Compress))
+    [Console]::Out.Flush()
+}
+
+function Assert-LocalItem([string] $Path, [switch] $Directory) {
+    # Reject UNC/device syntax, alternate streams, mapped drives and
+    # reparse points before touching anything below the corresponding path.
+    if ($Path -notmatch '^[A-Za-z]:[\\/][^:]*$') { throw 'Local file required.' }
+    $full = [IO.Path]::GetFullPath($Path)
+    $part = [IO.Path]::GetPathRoot($full)
+    if ([IO.DriveInfo]::new($part).DriveType -ne [IO.DriveType]::Fixed) { throw 'Fixed drive required.' }
+    foreach ($name in $full.Substring($part.Length).Split('\', [StringSplitOptions]::RemoveEmptyEntries)) {
+        $part = [IO.Path]::Combine($part, $name)
+        if ([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point.' }
+    }
+    if ($Directory) {
+        if (-not [IO.Directory]::Exists($full)) { throw 'Missing folder.' }
+        return [IO.Path]::TrimEndingDirectorySeparator($full)
+    }
+    if (-not [IO.File]::Exists($full)) { throw 'Missing file.' }
+    $full
+}
+
+function Open-ConsoleResult {
+    $script:failure = 'Open'
+    $path = Assert-LocalItem $Package
+    if ([IO.Path]::GetExtension($path) -ine '.winpcinfo') { throw 'Invalid package name.' }
+    # Keep the same ciphertext across admission, viewing and close.
+    $hold = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+    try {
+        $opened = Read-ProtectedEvidencePackage -LiteralPath $path
+        if (-not $opened.verified) { throw 'Protected package unavailable.' }
+        try {
+            $recordBytes = $opened.artifacts['assessment-record.json']
+            $htmlBytes = $opened.artifacts['assessment-report.html']
+            $record = & $modules.convertFromJsonCommand -InputObject $encoding.GetString($recordBytes) -Depth 100 -DateKind String
+            if ($record.run.validationFixture -isnot [bool] -or $record.run.validationFixture -ne [bool]$Demo) {
+                throw 'Wrong viewing mode.'
+            }
+            $valid = Test-AssessmentContract -Utf8Bytes $recordBytes -ConvertFromJsonCommand $modules.convertFromJsonCommand `
+                -TestJsonCommand $modules.testJsonCommand
+            if (-not $valid.accepted -or -not (Test-ConsoleReportBinding -Record $record -ReportBytes $htmlBytes)) {
+                throw 'Report does not match the assessment record.'
+            }
+            $digest = Get-ProtectedPackageSha256 $htmlBytes
+        }
+        finally {
+            foreach ($value in $opened.artifacts.Values) { [Security.Cryptography.CryptographicOperations]::ZeroMemory($value) }
+        }
+        $view = Open-EvidenceViewingSession -PackagePath $path -RequestedArtifact assessment-report.html `
+            -ViewingBasePath ([IO.Path]::GetDirectoryName($path))
+        if ($view.state -eq 'CleanupIncomplete') { $script:failure='Cleanup' }
+        if ($view.state -cne 'Opened' -or -not $view.verified) { throw 'Viewing failed.' }
+        try {
+            if ((Get-FileHash -LiteralPath $view.artifactPath).Hash -ine $digest) { throw 'Viewing bytes changed.' }
+            Write-ConsoleEvent Opened $digest -File $view.artifactPath
+            $signal = $control.ReadLine()
+            if ($null -ne $signal -and $signal -cne 'Close') { throw 'Invalid close request.' }
+        }
+        finally {
+            $closed = Close-EvidenceViewingSession $view
+            if (-not $closed.verified -or $closed.state -cne 'Closed' -or [IO.File]::Exists($view.artifactPath) -or
+                [IO.File]::Exists($view.journalPath) -or [IO.Directory]::Exists($view.workspacePath)) {
+                $script:failure='Cleanup'
+                throw 'Viewing cleanup incomplete.'
+            }
+        }
+    }
+    finally { $hold.Dispose() }
+    Write-ConsoleEvent Closed
+}
+
+function Confirm-ConsolePlan($Summary, [string]$Destination) {
+    $plan = $Summary.plan
+    if (-not $Summary.readyForApproval -or $plan.network.behavior -cne $Network -or
+        $plan.output.destination -cne $Destination -or $plan.output.protection.mode -cne 'LocalPackageProtector' -or
+        $plan.output.recipientProfile.mode -cne 'None' -or $plan.cleanup.staleRunRecovery.requested -or
+        $plan.network.authenticatedCloudCollection -or $plan.network.automaticTelemetry) { return $false }
+    if ($Network -ceq 'LocalOnly') {
+        return (@($plan.network.plannedRequests).Count -eq 0 -and $null -eq $plan.network.context)
+    }
+    $targets = @($plan.microsoftConnectivity.endpoints | ForEach-Object { $_.uri })
+    ($targets -join '|') -ceq ('https://enterpriseenrollment-s.manage.microsoft.com/EnrollmentServer/Discovery.svc|' +
+        'https://enterpriseregistration.windows.net/|https://login.microsoftonline.com/') -and
+        (@($plan.network.plannedRequests.protocol) -join '|') -ceq 'DNS|TCP-TLS-HTTP'
+}
+
+function Invoke-ConsoleRun {
+    $script:failure='Folder'
+    $destination = Assert-LocalItem $Folder -Directory
+    $script:failure='Engine'
+    if ($control.ReadLine() -cne 'Approve') { Write-ConsoleEvent Cancelled; return }
+    $stop = $control.ReadLineAsync()
+    $request = Get-GuidedRequest
+    $request.outputDestination = $destination
+    $request.networkBehavior = $Network
+    $request.automationChoices.allowAssessmentNetwork = $Network -ceq 'MicrosoftConnectivityEnabled'
+    $launch = @{ Request=$request }
+    if ($Demo) {
+        $launch.DemoRoot = $PSScriptRoot
+        $launch.ConsoleReportLanguage = $Language
+    }
+    else {
+        $context = @{ IsFixture=$false; ConsoleReportLanguage=$Language }
+        foreach ($name in @('Preparation','Contract','Run','PrivilegedCollection','SystemCollection',
+            'EvidenceWorkspace','ProtectedPackage','RecipientSharing','DeviceReadiness','IdentityEnrollment',
+            'AdministratorExposure','EffectivePolicy','ResourceDependencies','NetworkTopology',
+            'SoftwareInventory','CertificateTrust','MicrosoftConnectivity')) {
+            $context[$name + 'FixturePath'] = ''
+        }
+        $launch.RuntimeFacts = $runtimeFacts
+        $launch.ArtifactTrustValid = $trusted
+        $launch.ValidationContext = $context
+    }
+    $session = Start-StatusDeskSession -ModuleText $definitions -LaunchParameters $launch
+    $transport = $session.Transport
+    $last = 'Preparing'
+    $cancel = $false
+    $invalid = $false
+    try {
+        do {
+            if ($stop.IsCompleted -and -not $cancel) {
+                # Cancel, malformed control and parent exit all stop new work.
+                $cancel = $true
+                Request-StatusDeskCancellation $session
+                Set-StatusDeskDecision $session $false 'cancel'
+                Write-ConsoleEvent Progress Cancelling
+            }
+            if (-not $transport.DecisionReady.IsSet -and $transport.State.Preparation) {
+                $summary = & $modules.convertFromJsonCommand -InputObject $transport.State.Preparation -Depth 40
+                $accepted = Confirm-ConsolePlan $summary $destination
+                $invalid = -not $accepted
+                Set-StatusDeskDecision $session $accepted $summary.planDigest
+            }
+            if (-not $cancel) {
+                $stage = if ($transport.State.ContainsKey('ConsoleStep')) { $transport.State.ConsoleStep }
+                    elseif ($transport.State.CollectionStarted) { 'Collecting' } else { 'Preparing' }
+                if ($stage -cne $last) {
+                    Write-ConsoleEvent Progress $stage
+                    $last = $stage
+                }
+            }
+            $finished = Complete-StatusDeskSession $session
+            if (-not $finished) { Start-Sleep -Milliseconds 70 }
+        } until ($finished)
+    }
+    finally {
+        if (-not $session.Completed) {
+            Request-StatusDeskCancellation $session
+            Set-StatusDeskDecision $session $false 'abort'
+            $deadline = [Diagnostics.Stopwatch]::StartNew()
+            while (-not (Complete-StatusDeskSession $session)) {
+                if ($deadline.Elapsed.TotalSeconds -gt 90) { $script:failure='Cleanup'; throw 'Worker unverified.' }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+        $transport.Events.Dispose()
+        $transport.DecisionReady.Dispose()
+        $transport.Cancellation.Dispose()
+    }
+    $terminal = & $modules.convertFromJsonCommand -InputObject $transport.State.Terminal
+    if ($terminal.outcome -eq 'CleanupIncomplete' -or
+        ($terminal.PSObject.Properties['cleanup'] -and $terminal.cleanup.required -and -not $terminal.cleanup.verified)) {
+        $script:failure = 'Cleanup'
+        throw 'Assessment cleanup incomplete.'
+    }
+    if ($invalid) { $script:failure='Folder'; throw 'Unapproved preparation.' }
+    if ($terminal.outcome -eq 'Cancelled' -or ($cancel -and $terminal.outcome -eq 'NotStarted')) {
+        Write-ConsoleEvent Cancelled -File $transport.State.PackagePath
+        return
+    }
+    if ($session.ExitCode -notin @(0,10) -or $terminal.outcome -notin @('Completed','CompletedWithGaps') -or
+        $terminal.validationFixture -ne [bool]$Demo -or -not $terminal.cleanup.verified) {
+        throw 'Assessment did not complete.'
+    }
+    $path = Assert-LocalItem $transport.State.PackagePath
+    if ([IO.Path]::GetDirectoryName($path) -cne $destination) { throw 'Unexpected result folder.' }
+    Write-ConsoleEvent Completed -File $path -Percent 100 -Gaps ($terminal.outcome -eq 'CompletedWithGaps')
+}
+
+try {
+    if (-not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) { throw 'IPC is required.' }
+    $principal = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if ($principal.User.Value -cne $env:WINPCINFO_PARENT_SID) { throw 'Unexpected initiating identity.' }
+    }
+    finally { $principal.Dispose() }
+    $applicationPath = Assert-LocalItem $Application
+    if ([IO.Path]::GetFileName($applicationPath) -cne 'WIN-PCInfo.ps1') { throw 'Unexpected application.' }
+    $lock = [IO.File]::Open($applicationPath, 'Open', 'Read', 'Read')
+    if (-not $Demo) {
+        # Check both signatures before evaluating any generated definitions.
+        $scriptSignature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $PSCommandPath
+        $engineSignature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $applicationPath
+        if ($scriptSignature.Status -ne 'Valid' -or $engineSignature.Status -ne 'Valid' -or
+            $engineSignature.SignerCertificate.Thumbprint -ne $scriptSignature.SignerCertificate.Thumbprint) {
+            throw 'Invalid publisher.'
+        }
+    }
+    $source = [IO.File]::ReadAllBytes($applicationPath)
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($source)) -ine $ApplicationSha256) {
+        throw 'Invalid application hash.'
+    }
+    if ($Action -eq 'Run') { Write-ConsoleEvent Progress Preparing }
+    # Reuse the generated application's reviewed regions. Exclude the
+    # maintainer workflows, entry points and CLI dispatch. In the evaluation
+    # runspace a dedicated synthetic dispatcher replaces the live launch engine.
+    $regions = [regex]::Matches($encoding.GetString($source),
+        '(?ms)^#region Generated from src/([^\r\n]+)\r?\n(.*?)^#endregion Generated from src/\1')
+    $definitions = ($regions | ForEach-Object {
+        $name = $_.Groups[1].Value
+        if ($name -notmatch '^(ApplicationHeader|ApplicationMain|ProductHelp|AttestedPreview|Azure|ReleaseGates|SigningBoundary|Preview)' -and
+            -not ($Demo -and $name -eq 'LaunchEngine.ps1')) { $_.Groups[2].Value }
+    }) -join [Environment]::NewLine
+    $regions = $source = $null
+    . ([scriptblock]::Create($definitions))
+    $failure = 'Runtime'
+    $modules = Get-BuiltInModuleCompatibilityFacts
+    if (-not $modules.contractCommandProvenance) { throw 'Untrusted runtime modules.' }
+    $runtimeFacts = Get-ActiveRuntimeFacts -ModuleFacts $modules
+    if (-not (Test-RuntimeCompatibility -Facts $runtimeFacts).Eligible) { throw 'Ineligible runtime.' }
+    $failure = 'Integrity'
+    $trusted = Test-ApplicationArtifactTrust -LiteralPath $applicationPath -AuthenticodeCommand $modules.authenticodeCommand
+    if (-not $Demo -and -not $trusted) { throw 'Untrusted package.' }
+    $inventory = Test-PortableDistributionIntegrity -PackageRoot ([IO.Path]::GetDirectoryName($applicationPath)) `
+        -ManifestPresence Required -ConvertFromJsonCommand $modules.convertFromJsonCommand
+    if (-not $inventory.Valid) { throw 'Invalid package.' }
+    if ($Action -eq 'Run') {
+        if ($Demo) {
+            $definitions += [Environment]::NewLine + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'DemoWorker.ps1'), $encoding)
+        }
+        Invoke-ConsoleRun
+    }
+    else { Open-ConsoleResult }
+    exit 0
+}
+catch {
+    if ($_.Exception.Data['OwnedCleanupUnverified']) { $failure='Cleanup' }
+    Write-ConsoleEvent Failed $failure
+    exit 1
+}
+finally {
+    if (Get-Variable -Name lock -Scope Script -ErrorAction SilentlyContinue) { $lock.Dispose() }
+    $control.Dispose()
+}

@@ -2471,6 +2471,14 @@ function Invoke-DeviceReadinessSlice {
         -ConnectivityFixture $isMicrosoftConnectivityFixture `
         -NetworkBehavior ([string]$PreparationPlan.network.behavior)
     $isFixture=[bool]$sliceSelection.isFixture
+    # The private Console demo uses the complete, controlled connectivity fixture.
+    # Retain its protected result like a user run, while every source and the
+    # canonical assessment record remain explicitly synthetic.
+    $consoleTransport = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
+    $consoleDemo = $isMicrosoftConnectivityFixture -and $sliceSelection.usesSyntheticPrerequisites -and
+        $null -ne $consoleTransport -and $consoleTransport.Value.State.ContainsKey('ConsoleDemo') -and
+        $consoleTransport.Value.State.ConsoleDemo -eq $true
+    $discardFixtureResult = $isFixture -and -not $consoleDemo
     $scenario = if ($isFixture) { '' } else { 'Actual' }
     $firmwareScenario = if ($isFixture) { 'None' } else { 'Live' }
     $privilegeScenario = if ($isFixture) { 'None' } else { 'Live' }
@@ -2575,7 +2583,7 @@ function Invoke-DeviceReadinessSlice {
                 -RequestDigest $RequestDigest -PlanDigest $PlanDigest -ConvertToJsonCommand $ConvertToJsonCommand
             return 20
         }
-        if (-not $isFixture) {
+        if (-not $discardFixtureResult) {
             $destination = [IO.Path]::GetFullPath($ApprovedOutputDestination)
             $recovery = Invoke-AssessmentRecoveryGate -Destination $destination `
                 -Authorized ([bool]$PreparationPlan.cleanup.staleRunRecovery.requested)
@@ -2693,6 +2701,12 @@ function Invoke-DeviceReadinessSlice {
             $administratorScenario='LocalPrincipal';$effectivePolicyScenario='Workgroup'
             $resourceScenario='Empty';$networkScenario='Empty';$softwareScenario='Empty'
             $certificateScenario='ValidTrusted';$privilegeScenario='AcceptedElevation'
+            if ($consoleDemo) {
+                $identityScenario='Mixed'
+                $resourceScenario='MappedDrive'
+                $networkScenario='VpnAndSecurity'
+                $softwareScenario='RegistryViews'
+            }
             $connectivityScenario=Read-MicrosoftConnectivityFixture `
                 -LiteralPath $MicrosoftConnectivityLiteralPath `
                 -ConvertFromJsonCommand $ConvertFromJsonCommand -Policy $connectivityPolicy
@@ -2941,6 +2955,11 @@ function Invoke-DeviceReadinessSlice {
             throw $exception
         }
         $collectorScenario = if ($isFixture) { $scenario } else { '' }
+        if ($consoleDemo -and (Get-AssessmentCancellationToken).IsCancellationRequested) {
+            $stop=[OperationCanceledException]::new('Console evaluation cancelled.')
+            $stop.Data['ReasonCode']='RUN.CANCELLED'
+            throw $stop
+        }
         $sliceStage='DEVICE_COLLECTOR'
         $collector = Invoke-ApprovedCollectorProcess -OperationId ([string]$policy.collector.operationId) `
             -DeviceReadinessScenario $collectorScenario -CancellationToken (Get-AssessmentCancellationToken)
@@ -3469,6 +3488,12 @@ function Invoke-DeviceReadinessSlice {
                 }
                 else {
                     $sliceStage='REPORT'
+                    if ($consoleDemo -and (Get-AssessmentCancellationToken).IsCancellationRequested) {
+                        $stop=[OperationCanceledException]::new('Console evaluation cancelled before protection.')
+                        $stop.Data['ReasonCode']='RUN.CANCELLED'
+                        throw $stop
+                    }
+                    if ($null -ne $consoleTransport) { $consoleTransport.Value.State.ConsoleStep='Protecting' }
                     [byte[]]$reportBytes = New-DeviceReadinessReportBytes -Record $record `
                         -FirmwarePolicy $(if ($null -ne $firmwareCollector) {
                             $firmwarePolicy
@@ -3625,7 +3650,7 @@ function Invoke-DeviceReadinessSlice {
                     }
                     if (-not $reportVerified) { throw 'The comprehensive report projection failed verification.' }
                     $sliceStage='PACKAGE'
-                    if ($isFixture) {
+                    if ($discardFixtureResult) {
                         $boundary = New-EvidenceWorkspaceValidationBoundary -ValidationRootPath (
                             Join-Path (Split-Path -Parent $PSCommandPath) '.device-readiness-validation'
                         )
@@ -3660,6 +3685,7 @@ function Invoke-DeviceReadinessSlice {
                         -Completeness $packageCompleteness -ApprovedRecipient $ApprovedRecipient `
                         -JournalPath $(if ($null -ne $runJournal) { [string]$runJournal.journalPath } else { '' })
                     if ($package.verified) {
+                        if ($null -ne $consoleTransport) { $consoleTransport.Value.State.ConsoleStep='Verifying' }
                         $recipientKeyProtection = [string](
                             Get-ProtectedPackageEnvelopeHeader $package.packagePath
                         ).recipientKeyProtection
@@ -3746,7 +3772,9 @@ function Invoke-DeviceReadinessSlice {
         if ($lockOwned) { $activeLock.ReleaseMutex() }
         if ($null -ne $activeLock) { $activeLock.Dispose() }
     }
-    if ($isFixture) {
+    # The Console consumes the standard completion and terminal contracts.
+    # Fixture-only diagnostics expect full source coverage even on cancellation.
+    if ($isFixture -and -not $consoleDemo) {
         Write-ContractRecord ([pscustomobject][ordered]@{
             recordType='win-pcinfo.device-readiness-validation';contractVersion='1.0.0'
             scenario=$scenario;coverageState=$coverageState;findingOutcome=$findingOutcome
@@ -3920,7 +3948,7 @@ function Invoke-DeviceReadinessSlice {
         $projection|Add-Member -NotePropertyName validationCleanupVerified -NotePropertyValue $cleanupVerified
         Write-ContractRecord $projection -ConvertToJsonCommand $ConvertToJsonCommand
     }
-    if($isMicrosoftConnectivityFixture -and $null -ne $connectivityCollector){
+    if($isMicrosoftConnectivityFixture -and -not $consoleDemo -and $null -ne $connectivityCollector){
         $projection=New-MicrosoftConnectivityPublicProjection `
             -CollectorResult $connectivityCollector -Policy $connectivityPolicy
         $projection|Add-Member -NotePropertyName scenario -NotePropertyValue $(
@@ -3974,7 +4002,7 @@ function Invoke-DeviceReadinessSlice {
     $recipientAccessAvailable = $packageVerified -and
         $recipientKeyProtection -eq 'RSA-OAEP-SHA-256'
     $packageDisposition = Get-DeviceReadinessPackageDisposition `
-        -Package $package -ValidationFixture $isFixture `
+        -Package $package -ValidationFixture $discardFixtureResult `
         -CleanupVerified $cleanupVerified `
         -FinalVerificationSucceeded $packageVerified
     $packageAvailability = [string]$packageDisposition.packageAvailability
@@ -4007,7 +4035,7 @@ function Invoke-DeviceReadinessSlice {
             -PackageVerified $packageVerified -CleanupVerified $cleanupVerified `
             -RenderedCompleteness $reportRenderedCompleteness
     }
-    if ($isFixture) {
+    if ($isFixture -and -not $consoleDemo) {
         Write-ContractRecord ([pscustomobject][ordered]@{
             recordType = 'win-pcinfo.comprehensive-report-validation'
             contractVersion = '1.0.0'

@@ -754,7 +754,11 @@ function Invoke-PreparationGate {
             -ConvertToJsonCommand $ConvertToJsonCommand -TestJsonCommand $TestJsonCommand
     }
     if ($accepted -and -not $ValidationFixture) {
-        return Invoke-DeviceReadinessSlice `
+        $reportOptions = @{}
+        if ($ValidationContext.PSObject.Properties['ConsoleReportLanguage']) {
+            $reportOptions.ConsoleReportLanguage = $ValidationContext.ConsoleReportLanguage
+        }
+        return Invoke-DeviceReadinessSlice @reportOptions `
             -ConnectivityContext $connectivityContext `
             -PreparationPlan $planResult.Plan `
             -ApprovedOutputDestination ([string]$planResult.Plan.output.destination) `
