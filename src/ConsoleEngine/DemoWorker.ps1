@@ -2,7 +2,7 @@
 # runspace. A fixed comprehensive fixture is the only entry into the scheduler.
 # There is no trust override, no live fallback and no caller-supplied scenarios.
 function Invoke-WinPCInfoLaunch {
-    param($Request, $DemoRoot, $ConsoleReportLanguage,
+    param($Request, $DemoRoot, [bool]$DemoDenied, $ConsoleReportLanguage,
         $Mode, $AcceptPreparation, $ConvertFromJsonCommand, $ConvertToJsonCommand, $TestJsonCommand)
 
     $transport = $script:StatusDeskTransport
@@ -38,6 +38,7 @@ function Invoke-WinPCInfoLaunch {
         return 20
     }
     $transport.State.ConsoleDemo = $true
+    $transport.State.ConsoleDemoDenied = $DemoDenied
     Invoke-DeviceReadinessSlice @commands -TestJsonCommand $TestJsonCommand `
         -MicrosoftConnectivityLiteralPath $fixturePath -ConsoleReportLanguage $ConsoleReportLanguage `
         -PreparationPlan $plan.Plan -ApprovedOutputDestination $plan.Plan.output.destination `

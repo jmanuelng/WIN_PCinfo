@@ -2752,6 +2752,11 @@ function Invoke-DeviceReadinessSlice {
             $resourceScenario='Empty';$networkScenario='Empty';$softwareScenario='Empty'
             $certificateScenario='ValidTrusted';$privilegeScenario='AcceptedElevation'
             if ($consoleDemo) {
+                if ($consoleTransport.Value.State.ConsoleDemoDenied) {
+                    $privilegeScenario='ElevationDenied'
+                    $administratorScenario='ElevationDenied'
+                    $effectivePolicyScenario='DeniedAdministrator'
+                }
                 $identityScenario='Mixed'
                 $resourceScenario='MappedDrive'
                 $networkScenario='VpnAndSecurity'

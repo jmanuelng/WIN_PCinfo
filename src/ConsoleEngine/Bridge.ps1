@@ -9,7 +9,8 @@ param(
     [string] $Package,
     [ValidateSet('LocalOnly','MicrosoftConnectivityEnabled')] [string] $Network = 'LocalOnly',
     [ValidateSet('en','es')] [string] $Language = 'en',
-    [switch] $Demo
+    [switch] $Demo,
+    [switch] $DemoDenied
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -125,6 +126,7 @@ function Invoke-ConsoleRun {
     $launch = @{ Request=$request }
     if ($Demo) {
         $launch.DemoRoot = $PSScriptRoot
+        $launch.DemoDenied = [bool] $DemoDenied
         $launch.ConsoleReportLanguage = $Language
     }
     else {
@@ -137,7 +139,16 @@ function Invoke-ConsoleRun {
         }
         $launch.RuntimeFacts = $runtimeFacts
         $launch.ArtifactTrustValid = $trusted
-        $launch.ValidationContext = $context
+        $launch.ValidationContext = [pscustomobject]$context
+    }
+    $categories = @{
+        'collection.privilege' = 'Privilege'
+        'collection.identity' = 'Identity'
+        'collection.resource' = 'Resources'
+        'collection.network' = 'Topology'
+        'collection.software' = 'Software'
+        'collection.certificate' = 'Certificates'
+        'collection.connectivity' = if ($Network -ceq 'LocalOnly') { 'LocalEvidence' } else { 'Services' }
     }
     $session = Start-StatusDeskSession -ModuleText $definitions -LaunchParameters $launch
     $transport = $session.Transport
@@ -160,11 +171,29 @@ function Invoke-ConsoleRun {
                 Set-StatusDeskDecision $session $accepted $summary.planDigest
             }
             if (-not $cancel) {
-                $stage = if ($transport.State.ContainsKey('ConsoleStep')) { $transport.State.ConsoleStep }
-                    elseif ($transport.State.CollectionStarted) { 'Collecting' } else { 'Preparing' }
-                if ($stage -cne $last) {
-                    Write-ConsoleEvent Progress $stage
-                    $last = $stage
+                if ($last -ceq 'Preparing' -and $transport.State.CollectionStarted) {
+                    Write-ConsoleEvent Progress Collecting
+                    $last = 'Collecting'
+                }
+                # The assessment engine owns timing and stage order. Forward
+                # only its known category IDs, never raw activity or plan JSON.
+                [string] $line = ''
+                while ($transport.Events.TryTake([ref]$line)) {
+                    if (-not $line.StartsWith('{"recordType":"win-pcinfo.progress",', [StringComparison]::Ordinal)) { continue }
+                    $item = & $modules.convertFromJsonCommand -InputObject $line
+                    if ($item.phase -cne 'Collection' -or $item.state -cne 'Started') { continue }
+                    $stage = $categories[$item.messageId]
+                    if ($stage -and $last -cne $stage) {
+                        Write-ConsoleEvent Progress $stage
+                        $last = $stage
+                    }
+                }
+                if ($transport.State.ContainsKey('ConsoleStep')) {
+                    $stage = $transport.State.ConsoleStep
+                    if ($stage -cin @('Protecting','Verifying') -and $stage -cne $last) {
+                        Write-ConsoleEvent Progress $stage
+                        $last = $stage
+                    }
                 }
             }
             $finished = Complete-StatusDeskSession $session
@@ -206,6 +235,7 @@ function Invoke-ConsoleRun {
 }
 
 try {
+    if ($DemoDenied -and (-not $Demo -or $Action -ne 'Run')) { throw 'Denial is a synthetic run option only.' }
     if (-not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) { throw 'IPC is required.' }
     $principal = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {

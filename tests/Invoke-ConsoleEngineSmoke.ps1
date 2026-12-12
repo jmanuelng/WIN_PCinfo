@@ -29,6 +29,7 @@ function Invoke-ConsoleCheck {
     $hash = if ($Case -eq 'Drift') { '0' * 64 } else { $sha }
     $arguments = @('-NoProfile','-NonInteractive','-File',$Bridge,'-Application',$Application,'-ApplicationSha256',$hash)
     if ($Case -ne 'Unsigned') { $arguments += '-Demo' }
+    if ($Case -eq 'Denied') { $arguments += '-DemoDenied' }
     if ($ProtectedPath) { $arguments += @('-Action','Open','-Package',$ProtectedPath) }
     else {
         $arguments += @('-Action','Run','-Folder',$folder)
@@ -76,8 +77,11 @@ function Invoke-ConsoleCheck {
                 if ($terminal.kind -cne 'Cancelled' -or $terminal.package) { throw 'Unexpected cancellation outcome.' }
                 if (($sequence -contains 'Collecting') -ne ($Case -eq 'Cancel')) { throw 'Consent boundary mismatch.' }
             }
-            { $_ -in @('Open','Reopen','Spanish') } {
+            { $_ -in @('Open','Reopen','Spanish','OpenDenied') } {
                 if (($sequence -join ',') -cne 'Opened,Closed') { throw 'Unexpected open outcome.' }
+                if ($Case -eq 'OpenDenied' -and $html -notmatch 'Denied [1-9][0-9]*') {
+                    throw 'Missing access limits in report.'
+                }
                 if ($Case -eq 'Spanish') {
                     if (-not $html.Contains('lang="es"') -or -not $html.Contains('login.microsoftonline.com')) {
                         throw 'Connectivity evidence unavailable.'
@@ -92,6 +96,10 @@ function Invoke-ConsoleCheck {
                 if ($terminal.kind -cne 'Failed' -or $terminal.message -cne 'Open' -or $view) { throw 'Unverified viewing.' }
             }
             default {
+                $scope = if ($Case -ceq 'Connectivity') { 'Services' } else { 'LocalEvidence' }
+                foreach ($step in @('Privilege','Identity','Resources','Topology','Software','Certificates',$scope)) {
+                    if ($sequence -cnotcontains $step) { throw "Missing collection stage $step." }
+                }
                 if ($terminal.kind -cne 'Completed' -or $sequence -notcontains 'Collecting' -or
                     [IO.Path]::GetDirectoryName($terminal.package) -ine $folder -or
                     -not [IO.File]::Exists($terminal.package)) { throw 'Missing protected result.' }
@@ -126,6 +134,8 @@ $buffer[-1] = $buffer[-1] -bxor 1
 $null = Invoke-ConsoleCheck Tamper $altered
 $other = Invoke-ConsoleCheck Connectivity
 $null = Invoke-ConsoleCheck Spanish $other
-foreach ($file in @($path,$altered,$other)) { [IO.File]::Delete($file) }
+$denied = Invoke-ConsoleCheck Denied
+$null = Invoke-ConsoleCheck OpenDenied $denied
+foreach ($file in @($path,$altered,$other,$denied)) { [IO.File]::Delete($file) }
 # Never remove unidentified residue.
 [IO.Directory]::Delete($folder, $false)
