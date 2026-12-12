@@ -3789,6 +3789,10 @@ function Invoke-DeviceReadinessSlice {
         }
     }
     catch {
+        if ($null -ne $consoleTransport -and $null -ne $_.InvocationInfo) {
+            # Numeric location only. Never send exception text or command arguments to the UI.
+            $consoleTransport.Value.State.ConsoleFailureLine = [int]$_.InvocationInfo.ScriptLineNumber
+        }
         if ($scenario -eq '') { $scenario = 'InvalidFixture' }
         $failureReasonCode = if ($_.Exception.Data['ReasonCode']) {
             [string]$_.Exception.Data['ReasonCode']

@@ -95,6 +95,8 @@ public partial class MainWindow
         };
         TitleAndLead(title, engine.Blocker.Length > 0 ? T("No assessment started.", "No se inició ninguna evaluación.") : "");
         Detail("warning", T("What to do next", "Siguiente paso"), reason, true);
+        if (failure.StartsWith("Assessment ", System.StringComparison.Ordinal))
+            Detail("shield", T("Reference for support", "Referencia de soporte"), failure[11..]);
         if (failure == "Folder" && engine.Blocker.Length == 0)
             Actions.Children.Add(ActionButton("ChangeOptions", T("Change options", "Editar opciones"),
                 () => { failure = ""; Go(Page.Options); }, true));

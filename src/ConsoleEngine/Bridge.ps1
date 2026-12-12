@@ -227,6 +227,14 @@ function Invoke-ConsoleRun {
     }
     if ($session.ExitCode -notin @(0,10) -or $terminal.outcome -notin @('Completed','CompletedWithGaps') -or
         $terminal.validationFixture -ne [bool]$Demo -or -not $terminal.cleanup.verified) {
+        # Only controlled engine codes and numeric locations belong in the UI.
+        $code = [string]$terminal.reasonCode
+        if ($code -cmatch '^(DEVICE_READINESS|IDENTITY|FIRMWARE|ADMINISTRATOR_EXPOSURE|EFFECTIVE_POLICY|RESOURCE|NETWORK|SOFTWARE|CERTIFICATE|CONNECTIVITY|PACKAGE|RUN|GUI|PREPARATION)\.[A-Z_]{2,64}$') {
+            $script:failure = 'Assessment ' + $code
+            if ($transport.State.ContainsKey('ConsoleFailureLine')) {
+                $script:failure += ' L' + [int]$transport.State.ConsoleFailureLine
+            }
+        }
         throw 'Assessment did not complete.'
     }
     $path = Assert-LocalItem $transport.State.PackagePath
@@ -294,6 +302,9 @@ try {
 }
 catch {
     if ($_.Exception.Data['OwnedCleanupUnverified']) { $failure='Cleanup' }
+    if ($failure -eq 'Engine' -and $null -ne $_.InvocationInfo) {
+        $failure = 'Assessment BRIDGE L' + [int]$_.InvocationInfo.ScriptLineNumber
+    }
     Write-ConsoleEvent Failed $failure
     exit 1
 }
