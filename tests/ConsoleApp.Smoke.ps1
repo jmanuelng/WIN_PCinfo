@@ -145,6 +145,34 @@ try {
             $read=$web.ExecuteScriptAsync('document.querySelector("#tools").hidden===false && document.querySelectorAll("#rows > *").length > 0')
             Wait-ConsoleState { $read.IsCompleted } 12
             if ($read.Result -cne 'true') { throw 'Embedded report controls unavailable.' }
+            if (!$DemoDenied -and ([regex]::Matches($html, '<tr data-o=').Count -ne 307 -or
+                $html -notmatch '<td>Machine 32</td>' -or $html -notmatch '<td>User 64</td>')) {
+                throw 'Incomplete synthetic inventory or observation projection.'
+            }
+            $inspect=$web.ExecuteScriptAsync(@'
+(() => {
+  const tabs = Array.from(document.querySelectorAll('#areas a[href^="#area"]'));
+  if (tabs.length !== 8) return false;
+  for (const link of tabs) {
+    link.click();
+    const panel = document.getElementById(link.hash.slice(1));
+    if (!panel.querySelector('.book').getClientRects().length || !panel.querySelector('[data-c]')) return false;
+  }
+  tabs[4].click();
+  const inventory = document.getElementById('inventory');
+  if (!inventory.getClientRects().length) return false;
+  if (document.documentElement.lang === 'en' && inventory.tBodies[0].rows.length === 4) {
+    const scope = document.getElementById('scopeFilter');
+    scope.value = 'Machine';
+    scope.dispatchEvent(new Event('change'));
+    if (inventory.querySelectorAll('tbody tr:not([hidden])').length !== 2) return false;
+    document.getElementById('clear').click();
+  }
+  return !document.getElementById('area5').hidden;
+})()
+'@)
+            Wait-ConsoleState { $inspect.IsCompleted } 12
+            if ($inspect.Result -cne 'true') { throw 'Embedded area navigation or inventory unavailable.' }
             $preview=[IO.File]::Create((Join-Path $evidence 'Report.png'))
             try {
                 $snapshot=$web.CapturePreviewAsync([Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat]::Png,$preview)

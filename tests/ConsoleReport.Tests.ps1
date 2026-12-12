@@ -110,6 +110,53 @@ foreach ($lang in 'en','es') {
     }
 }
 
+# Exercise the presentation independently of the collector. Overlapping
+# names, absent fields and denied checks must not distort row counts.
+$catalog = $baseRecord | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40 -DateKind String
+$catalog.observations = @($catalog.observations) + @(
+    foreach ($entry in @(
+        ,@('software:0','registry.display-name','Same name')
+        ,@('software:0','registry.registry-view','Registry64')
+        ,@('software:0','registry.registration-context','Machine')
+        ,@('software:1','msi.display-name','Same name')
+        ,@('software:1','msi.publisher',$attack)
+        ,@('software:2','msix.package-full-name','Fixture_1234')
+        ,@('software:2','msix.publisher-id','Publisher123')
+        ,@('software:2','msix.architecture','Arm64')
+        ,@('device:primary','msi.version',$null)
+    )) {
+        [pscustomobject]@{
+            fieldId = 'field:software.' + $entry[1]
+            subjectId = 'subject:' + $entry[0]
+            provenanceId = 'provenance:fixture'
+            valueState = if ($null -eq $entry[2]) { 'ObservedAbsent' } else { 'ObservedValue' }
+            value = $entry[2]
+        }
+    }
+)
+$catalog.coverage = @($catalog.coverage) + @(
+    [pscustomobject]@{scopeId='scope:software.msix.machine';state='Denied';reasonCode='TEST.DENIED'}
+)
+$book = New-ConsoleReportHtml -Record $catalog -TechnicalHtml '<body></body>' -Language en
+$panel = [regex]::Match($book,'(?s)<article id="area5".*?</article>').Value
+$inventory = [regex]::Match($panel,'(?s)<table id="inventory">.*?</table>').Value
+Assert-Equal 3 ([regex]::Matches($inventory,'<tr><td>').Count) 'three registrations including the one without a display name'
+Assert-Equal 2 ([regex]::Matches($inventory,'<td>Same name</td>').Count) 'retain overlapping names'
+Assert-Equal $true $inventory.Contains('<td>Registry</td><td>Unknown</td><td>Registry64</td>') 'registry view is separate from architecture'
+Assert-Equal $true $inventory.Contains('<td>MSIX</td><td>Arm64</td>') 'direct architecture is retained'
+Assert-Equal $true $inventory.Contains('ID · Publisher123') 'publisher ID stays labelled'
+Assert-Equal $true $inventory.Contains([Net.WebUtility]::HtmlEncode($attack)) 'application text stays encoded'
+Assert-Equal $false $book.Contains($attack) 'no executable content in evidence'
+Assert-Equal $true $panel.Contains('TEST.DENIED') 'scope denial belongs to Applications'
+Assert-Equal $true $panel.Contains('Observed absent') 'explicit absence remains separate'
+Assert-Equal $true ($panel.IndexOf('TEST.DENIED') -lt $panel.IndexOf('<details')) 'facts and gaps precede advice'
+foreach ($index in 0..($catalog.observations.Count-1)) {
+    Assert-Equal 1 ([regex]::Matches($book,'data-o="'+$index+'"').Count) 'each observation appears in one panel'
+}
+foreach ($index in 0..($catalog.coverage.Count-1)) {
+    Assert-Equal 1 ([regex]::Matches($book,'data-c="'+$index+'"').Count) 'each scope appears in one panel'
+}
+
 $boundary = New-EvidenceWorkspaceValidationBoundary -ValidationRootPath (
     Join-Path ([IO.Path]::GetTempPath()) "winpcinfo-report-$([guid]::NewGuid().ToString('N'))")
 try {

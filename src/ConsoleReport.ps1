@@ -12,23 +12,71 @@ function Get-ConsoleReportScript {
   const spanish = document.documentElement.lang === 'es';
   const normalize = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
   let area = '';
-  function refresh(){
-    const needle = normalize(query.value.trim());
-    let shown = 0;
-    rows.forEach(row => {
-      row.hidden = !!((area && area !== row.id) ||
-        (status.value && status.value !== row.dataset.kind) ||
-        !normalize(row.textContent).includes(needle));
-      if (!row.hidden) shown++;
+  const inventory=byId('inventory'), body=inventory.tBodies[0];
+  const filters=[[byId('scopeFilter'),3],[byId('techFilter'),4]];
+  const cell=(row,i)=>row.cells[i].textContent;
+  const collator=new Intl.Collator(document.documentElement.lang,{numeric:true,sensitivity:'base'});
+  for (const [select,i] of filters) {
+    for (const value of new Set(Array.from(body.rows,r=>cell(r,i)))) {
+      select.add(new Option(value,value));
+    }
+    select.addEventListener('change',refresh);
+  }
+  const headings=Array.from(inventory.tHead.rows[0].cells);
+  headings.forEach((th,i)=>{
+    const button=document.createElement('button');
+    button.textContent=th.textContent;
+    button.addEventListener('click',()=>{
+      const ascending=th.getAttribute('aria-sort')!=='ascending';
+      headings.forEach(h=>h.removeAttribute('aria-sort'));
+      th.setAttribute('aria-sort',ascending?'ascending':'descending');
+      const sorted=Array.from(body.rows).sort((a,b)=>collator.compare(cell(a,i),cell(b,i))*(ascending?1:-1));
+      for (const row of sorted) body.append(row);
     });
-    byId('count').textContent = spanish ? shown+' de '+rows.length+' áreas' : shown+' of '+rows.length+' areas';
-    byId('empty').hidden = !!shown;
-    links.forEach(a => {
-      if ((a.hash === '#top' && !area) || a.hash === '#'+area) a.setAttribute('aria-current','location');
+    th.replaceChildren(button);
+  });
+  byId('filters').hidden=false;
+  function refresh(){
+    const needle=normalize(query.value.trim());
+    const match=el=>!needle || normalize(el.textContent).includes(needle);
+    let shown=0;
+    document.body.classList.toggle('focused',!!area);
+    status.hidden=sort.hidden=!!area;
+    for (const row of rows) {
+      row.hidden=area ? area!==row.id : !!((status.value && status.value!==row.dataset.kind)||!match(row));
+      if (row.hidden) continue;
+      if (!area) { shown++; continue }
+      for (const group of row.querySelectorAll('.observations tbody,.checks tbody')) {
+        const all=group.closest('.observations') && match(group.rows[0]);
+        let hits=0;
+        for (const tr of group.querySelectorAll('[data-o],[data-c]')) {
+          tr.hidden=!all && !match(tr);
+          if (!tr.hidden) hits++;
+        }
+        group.hidden=!hits;
+        shown+=hits;
+      }
+    }
+    let items=0;
+    for (const row of body.rows) {
+      row.hidden=!!(area && (!match(row) || filters.some(([s,i])=>s.value && s.value!==cell(row,i))));
+      if (!row.hidden) items++;
+    }
+    byId('matches').textContent=items+' / '+body.rows.length;
+    byId('noApps').hidden=!!items;
+    byId('count').textContent=area ? shown+(spanish?' observaciones y comprobaciones':' observations and checks') :
+      (spanish ? shown+' de '+rows.length+' áreas' : shown+' of '+rows.length+' areas');
+    byId('empty').hidden=!!(area||shown);
+    links.forEach(a=>{
+      if ((a.hash==='#top' && !area) || a.hash==='#'+area) a.setAttribute('aria-current','location');
       else a.removeAttribute('aria-current');
     });
   }
-  function reset(){ area = ''; query.value = ''; status.value = ''; refresh() }
+  function reset(id=''){
+    area=id; query.value=''; status.value='';
+    filters.forEach(([s])=>s.value='');
+    refresh();
+  }
   function jump(el){
     el.focus({preventScroll:true});
     el.scrollIntoView({block:'start'});
@@ -40,32 +88,36 @@ function Get-ConsoleReportScript {
     if (sort.value) ordered.sort((a,b)=>Number(a.dataset[sort.value])-Number(b.dataset[sort.value]));
     for (const row of ordered) byId('rows').append(row);
   });
-  byId('clear').addEventListener('click',()=>{reset();query.focus()});
+  byId('clear').addEventListener('click',()=>{reset(area);query.focus()});
   byId('expand').addEventListener('click',()=>{
     const groups=rows.filter(r=>!r.hidden).map(r=>r.querySelector('details'));
     const open=groups.some(d=>!d.open);
     groups.forEach(d=>d.open=open);
   });
-  links.forEach(a=>a.addEventListener('click',e=>{
-    const dest=byId(a.hash.slice(1));
-    if (!dest) return;
-    e.preventDefault(); reset();
-    if (rows.includes(dest)) {
-      area=dest.id; refresh(); dest.querySelector('details').open=true; jump(byId('tools'));
-    } else {
+  function navigate(dest){
+    if (dest.closest('article') && !rows.includes(dest)) {
+      reset(dest.closest('article').id);
       if (dest.tagName==='DETAILS') dest.open=true;
       jump(dest);
-      links.forEach(b=>b.removeAttribute('aria-current'));
-      a.setAttribute('aria-current','location');
+      return;
     }
-  }));
+    const selected=rows.includes(dest);
+    reset(selected?dest.id:'');
+    rows.forEach(r=>r.querySelector('details').open=r===dest);
+    for(let el=dest;el;el=el.parentElement) if(el.tagName==='DETAILS') el.open=true;
+    if (dest.id==='plan' || dest.closest('#technical')) {
+      links.forEach(a=>a.removeAttribute('aria-current'));
+      links.find(a=>a.hash===(dest.id==='plan'?'#plan':'#technical')).setAttribute('aria-current','location');
+    }
+    jump(selected?byId('tools'):dest);
+  }
   document.addEventListener('click',e=>{
     const link=e.target.closest('a');
-    if (!link || e.defaultPrevented || !link.hash) return;
-    const target=byId(link.hash.slice(1));
-    if (!target) return;
-    if(rows.includes(target)) reset();
-    for(let el=target;el;el=el.parentElement) if(el.tagName==='DETAILS') el.open=true;
+    if (!link || !link.hash) return;
+    const dest=byId(link.hash.slice(1));
+    if (!dest) return;
+    e.preventDefault();
+    navigate(dest);
   });
   function print(summary){
     const groups=Array.from(document.querySelectorAll('details'));
@@ -83,7 +135,9 @@ function Get-ConsoleReportScript {
   rows.forEach(row=>row.querySelector('details').open=false);
   byId('technical').open=false;
   byId('actions').hidden=byId('tools').hidden=false;
-  refresh();
+  document.body.classList.add('interactive');
+  const target=byId(location.hash.slice(1));
+  if (target) navigate(target); else refresh();
 })();
 '@
     '<script>' + $program.Replace("`r`n","`n") + '</script>'
@@ -175,34 +229,78 @@ button,summary,select{cursor:pointer}button:hover,button.main{color:white;backgr
 #tools .row{margin-top:.85rem}
 #tools button{min-height:2.1rem;padding:.22rem .65rem;font-size:.86rem}
 #rows{border:1px solid var(--line);border-radius:9px}
-article{padding:1.15rem;display:grid;grid-template-columns:18% 25% 1fr;gap:.38rem 1rem;align-items:start;font-size:.95rem}
+article{padding:1.15rem;font-size:.95rem}
 article+article{border-top:1px solid var(--line)}
 article:nth-child(even){background:#f6f9fd}
-article h2,article p{font-size:1rem;margin:0}
-article h2{line-height:1.3;letter-spacing:-.015em}
-article p{color:var(--dim)}
-article small{display:block;margin-top:.28rem;color:var(--dim)}
-article details{border:0;padding:0;background:none;grid-column:2/-1;margin:0}
+article h2,article p{margin:0}
+article h2{font-size:1.35rem;letter-spacing:-.02em}
+article p,article small,.sheet td:last-child{color:var(--dim)}
+article .intro{display:grid;grid-template-columns:23% 1fr auto;align-items:center;gap:.5rem 1.3rem}
+article .intro a{font-weight:600;text-decoration:none}
+article .intro a:hover{text-decoration:underline}
+article h3{font-size:1rem;margin:1.15rem 0 .55rem}
+article details{border:0;border-top:1px solid var(--line);padding:.9rem 0 0;background:none;margin:1rem 0 0}
 article details p{margin-top:.45rem}
 article details b{display:block;color:#163256}
-article summary{font-size:.9rem;font-weight:600;color:#095cbe}
+article summary{font-size:.95rem;font-weight:600;color:#095cbe}
+article summary .badge{margin-right:.5rem}
+.book{margin-top:1rem}
+.book .note{font-size:.875rem;margin:.55rem 0}
+.gap{color:#8f3911}
+.inventory{margin-bottom:.55rem}
+.inventory h3{margin:0}
+#filters select{min-height:2.2rem;padding:.25rem .5rem}
+.sheet{overflow:auto;border:1px solid var(--line);border-radius:7px;background:white}
+.sheet table{border-collapse:collapse;width:100%;text-align:left;font-size:.9rem;table-layout:fixed}
+.sheet th,.sheet td{padding:.55rem .75rem;vertical-align:top;border-bottom:1px solid #e2eaf4}
+.sheet thead th{background:#e7f0fc;color:#214572;font-size:.85rem}
+.sheet tbody th{font-weight:500}
+.sheet th[colspan]{font-weight:650;background:#f2f6fc;color:#214572}
+.sheet td{white-space:pre-wrap}
+.sheet em{color:#526985}
+#inventory{min-width:57rem;table-layout:auto}
+#inventory td{max-width:18rem}
+#inventory td:first-child{font-weight:650}
+#inventory button{min-height:0;padding:0;color:inherit;background:none;border:none;font:inherit;text-align:left}
+#inventory button:after{content:" ↕"}
+#inventory [aria-sort="ascending"] button:after{content:" ↑"}
+#inventory [aria-sort="descending"] button:after{content:" ↓"}
+@media screen{
+ .interactive:not(.focused) .book,.focused #brief,.focused .intro a{display:none}
+ .interactive:not(.focused) article h2{font-size:1rem}
+ .interactive:not(.focused) article details{border:0;padding:0;margin:.45rem 0 0 calc(23% + 1.3rem)}
+ .interactive:not(.focused) article summary{font-size:.875rem}
+ .focused .intro{grid-template-columns:auto 1fr}
+ .focused article{background:white}
+}
+.jump{font-size:.88rem;gap:1.2rem;margin-bottom:1rem}
+.jump a{text-decoration:none;font-weight:600}
+.jump a:hover{text-decoration:underline}
+@media print{.jump{display:none}}
 #plan,#technical{margin:1.5rem 0;padding:1.2rem;border:1px solid var(--line);border-radius:9px}
 #plan h2{margin:.35rem 0}#plan li{margin-bottom:.4rem}
 #technical summary{color:#075bc8}#technical div,#technical li{max-width:100%}
 #technical details{border-color:var(--line);border-radius:6px}
 #technical h1{font-size:1.5rem}#technical h2{font-size:1.2rem}
 @media(max-width:1050px){
- #areas{flex-wrap:nowrap;overflow-x:auto}article{grid-template-columns:11rem 1fr}article p{grid-column:2}
+ #areas{flex-wrap:nowrap;overflow-x:auto}
 }
 @media(max-width:680px){
- article{display:block}article h2,article p,article details{margin:.7rem 0}
+ article .intro,.focused .intro{display:block}article h2,article p,article details{margin:.7rem 0}
+ .interactive:not(.focused) article details{margin:.6rem 0 0}
  #tools input{flex:1 1 100%}#tools select{flex:1 1 8rem}
  #technical{padding:.6rem}#technical dd{margin-left:.65rem}
 }
 @media print {
  :root{font-size:10pt}
  #areas,#actions,#tools,#empty,.summary #technical,.summary article details{display:none!important}
- #rows article[hidden],article{display:block!important;break-inside:avoid;background:white}
+ #rows article[hidden],article{display:block!important;background:white}
+ .summary .book,#filters,#noApps,.intro a{display:none!important}
+ .sheet{overflow:visible}#inventory{min-width:0;table-layout:fixed}
+ .sheet table{font-size:8pt}.sheet th,.sheet td{padding:.25rem}
+ .sheet tr{break-inside:avoid}.sheet tr[hidden]{display:table-row!important}
+ .sheet tbody[hidden]{display:table-row-group!important}
+ #inventory button:after{display:none}
  #brief,#technical,#plan{background:white;border:0;padding:0}
  article details::details-content,#technical::details-content,#technical details::details-content{display:block;content-visibility:visible}
  article summary{display:none}
@@ -269,13 +367,13 @@ function New-ConsoleReportHtml {
     $vpn = Fact 'field:network.vpn.name'
     $av = Fact 'field:policy.defender.running-mode'
     $mdm = Fact 'field:device.mdm-bridge.provider-available'
-    $apps = 0
+
     $certs = 0
     $http = 0
     $completedHttp = 0
     foreach ($item in $Record.observations) {
         if ($item.valueState -ne 'ObservedValue') { continue }
-        if ($item.fieldId -like 'field:software.*.display-name') { $apps++ }
+
         if ($item.fieldId -eq 'field:certificate.presence' -and $item.value -eq $true) { $certs++ }
         if ($item.fieldId -eq 'field:connectivity.http.state') {
             $http++
@@ -322,7 +420,158 @@ function New-ConsoleReportHtml {
     $options = for ($i=0;$i -lt $statusLabels.Count;$i++) {
         '<option value="'+$i+'">'+$statusLabels[$i]+'</option>'
     }
-    function Row($Index,$Kind,$Title,$Observed,$Impact,$Owner,$Check,$Fields,$Anchor) {
+    # Map both fields and scope checks. Keep new fields visible even when
+    # their family has no dedicated panel yet.
+    function AreaFor([string]$Key) {
+        switch -Regex ($Key) {
+            '^(device\.(registration|domain-join|entra-registration|work-school|local-administrators)|identity\.|principal\.)' { return 2 }
+            '^(device\.mdm|policy\.(applied|mdm|windows-update))' { return 3 }
+            '^policy\.' { return 4 }
+            '^software\.' { return 5 }
+            '^(resource\.|network\.vpn)' { return 6 }
+            '^(network\.|connectivity\.)' { return 7 }
+            '^certificate\.' { return 8 }
+            default { return 1 }
+        }
+    }
+    function Readable([string]$Name) {
+        $words = foreach ($word in ($Name -split '[-.]')) {
+            switch -Regex ($word) {
+                '^(ad|asr|bios|csp|dns|gp|http|id|ip|mdm|msi|msix|ntlm|rdp|sam|sid|smb|smbios|tcp|tls|tpm|unc|vbs|vpn|wdac)$' { $word.ToUpperInvariant() }
+                '^bitlocker$' { 'BitLocker' }
+                '^winrm$' { 'WinRM' }
+                '^applocker$' { 'AppLocker' }
+                '^smartscreen$' { 'SmartScreen' }
+                default { if ($word) { $word.Substring(0,1).ToUpperInvariant() + $word.Substring(1) } }
+            }
+        }
+        Enc ($words -join ' ')
+    }
+    $panels = @{}
+    foreach ($n in 1..8) {
+        $panels[$n] = @{
+            groups = [ordered]@{}
+            checks = [Collections.Generic.List[string]]::new()
+            count = 0
+            gaps = 0
+        }
+    }
+    $registrations = [ordered]@{}
+    $unknown = Label 'Unknown' 'Desconocido'
+    $absent = Label 'Observed absent' 'Ausencia observada'
+    $ordinal = 0
+    foreach ($item in $Record.observations) {
+        $key = $item.fieldId -replace '^field:', ''
+        $index = AreaFor $key
+        $panel = $panels[$index]
+        $panel.count++
+        $source = $origins[$item.provenanceId]
+        $origin = if ($source) {
+            (Enc ($source.sourceId -replace '^source:', '')) + ' · ' + (Enc $source.executionContext)
+        } else { $unknown }
+        $value = switch ($item.valueState) {
+            'ObservedValue' { Enc ([string]$item.value) }
+            'ObservedAbsent' { '<em>' + $absent + '</em>' }
+            default { Enc $item.valueState }
+        }
+        $subject = $item.subjectId -replace '^subject:', ''
+        $family,$field = $key -split '\.(?=[^.]+$)',2
+        $group = $family + ' · ' + $subject
+        if (-not $panel.groups.Contains($group)) {
+            $panel.groups[$group] = [Collections.Generic.List[string]]::new()
+        }
+        $panel.groups[$group].Add('<tr data-o="' + $ordinal + '"><th scope="row">' +
+            (Readable $field) + '</th><td>' + $value + '</td><td>' + $origin + '</td></tr>')
+        $ordinal++
+        # Absence observations belong to the device. Never manufacture a
+        # registration from these or merge records by display name.
+        if ($index -eq 5 -and $subject -like 'software:*') {
+            if (-not $registrations.Contains($group)) {
+                $registrations[$group] = @{ technology = (Readable ($family -replace '^software\.','')) }
+            }
+            $registrations[$group][$field] = $value
+        }
+    }
+    $ordinal = 0
+    foreach ($scope in $Record.coverage) {
+        $key = $scope.scopeId -replace '^scope:', ''
+        $panel = $panels[(AreaFor $key)]
+        $state = Enc $scope.state
+        if ($scope.state -notin 'Complete','NotApplicable') {
+            $state = '<strong class="gap">' + $state + '</strong>'
+            $panel.gaps++
+        }
+        $reason = if ($scope.PSObject.Properties['reasonCode']) { Enc $scope.reasonCode } else { '—' }
+        $panel.checks.Add('<tr data-c="' + $ordinal + '"><th scope="row">' + (Readable $key) +
+            '</th><td>' + $state + '</td><td>' + $reason + '</td></tr>')
+        $ordinal++
+    }
+    function Inventory {
+        $columns = @(
+            (Label 'Application' 'Aplicación')
+            (Label 'Version' 'Versión')
+            (Label 'Publisher / ID' 'Editor / ID')
+            (Label 'Scope' 'Ámbito')
+            (Label 'Technology' 'Tecnología')
+            (Label 'Architecture' 'Arquitectura')
+            (Label 'Registry view' 'Vista del registro')
+        )
+        $headers = foreach ($column in $columns) { '<th scope="col">' + $column + '</th>' }
+        $entries = foreach ($entry in $registrations.Values) {
+            $cells = foreach ($property in 'display-name','version','publisher','registration-context','technology','architecture','registry-view') {
+                $v = $entry[$property]
+                if ($property -eq 'publisher' -and !$v -and $entry['publisher-id']) {
+                    $v = 'ID · ' + $entry['publisher-id']
+                }
+                if (!$v) { $v = $unknown }
+                '<td>' + $v + '</td>'
+            }
+            '<tr>' + ($cells -join '') + '</tr>'
+        }
+        @"
+<div class="row inventory"><h3>$(Label 'Software registrations' 'Registros de software') · $($registrations.Count)</h3>
+<div id="filters" class="controls" hidden>
+<select id="scopeFilter" aria-label="$($columns[3])"><option value="">$(Label 'All scopes' 'Todos los ámbitos')</option></select>
+<select id="techFilter" aria-label="$($columns[4])"><option value="">$(Label 'All technologies' 'Todas las tecnologías')</option></select>
+<span id="matches" role="status"></span></div></div>
+<div class="sheet"><table id="inventory"><thead><tr>$($headers -join '')</tr></thead><tbody>$($entries -join '')</tbody></table></div>
+<p id="noApps" hidden>$(Label 'No matching registrations.' 'No hay registros coincidentes.')</p>
+<p class="note">$(Label 'One row per registration. Registry view does not establish application architecture. A registration cannot confirm usage or licensing.' 'Una fila por registro. La vista del registro no confirma la arquitectura de la aplicación. El registro no demuestra el uso ni la licencia.')</p>
+"@
+    }
+    function EvidencePanel([int]$Index) {
+        $panel = $panels[$Index]
+        $blocks = foreach ($group in $panel.groups.Keys) {
+            '<tbody><tr><th colspan="3" scope="rowgroup">' + (Readable (($group -split ' · ')[0])) + ' · ' + (Enc (($group -split ' · ')[1])) + '</th></tr>' +
+                ($panel.groups[$group] -join '') + '</tbody>'
+        }
+        $observations = if ($blocks) {
+            '<div class="sheet"><table class="observations"><thead><tr><th>' + (Label 'Field' 'Campo') +
+                '</th><th>' + (Label 'Recorded value' 'Valor registrado') + '</th><th>' +
+                (Label 'Source · context' 'Origen · contexto') + '</th></tr></thead>' + ($blocks -join '') + '</table></div>'
+        } else {
+            '<p>' + (Label 'No observations recorded.' 'No se registraron observaciones.') + '</p>'
+        }
+        $coverage = if ($panel.checks.Count) {
+            '<div class="sheet"><table class="checks"><thead><tr><th>' + (Label 'Scope' 'Ámbito') +
+                '</th><th>' + (Label 'State' 'Estado') + '</th><th>' + (Label 'Reason' 'Motivo') +
+                '</th></tr></thead><tbody>' + ($panel.checks -join '') + '</tbody></table></div>'
+        } else {
+            '<p>' + (Label 'No scope checks recorded.' 'No se registraron comprobaciones.') + '</p>'
+        }
+        $checks = '<h3 tabindex="-1" id="checks' + $Index + '">' + (Label 'Collection coverage' 'Cobertura de recopilación') + ' · ' + $panel.checks.Count +
+            '</h3>' + $coverage
+        $values = '<h3 tabindex="-1" id="values' + $Index + '">' + (Label 'Observations' 'Observaciones') + ' · ' + $panel.count + '</h3>' + $observations
+        $jump = '<div class="controls jump"><a href="#values' + $Index + '">' + (Label 'Observations' 'Observaciones') +
+            ' · ' + $panel.count + '</a><a href="#checks' + $Index + '">' + (Label 'Incomplete scopes' 'Ámbitos incompletos') +
+            ' · ' + $panel.gaps + '</a><a href="#advice' + $Index + '">' + (Label 'Interpretation and next steps' 'Interpretación y próximos pasos') + '</a></div>'
+        $jump
+        if ($Index -eq 5) {
+            (Inventory) + $checks + $values
+        } elseif (!$panel.count) {
+            $checks + $values
+        } else { $values + $checks }
+    }    function Row($Index,$Kind,$Title,$Observed,$Impact,$Owner,$Check,$Fields,$Anchor) {
         $sourceLinks = foreach ($field in $Fields) {
             if (-not $facts.ContainsKey($field)) { continue }
             $item = $facts[$field][0]
@@ -340,9 +589,10 @@ function New-ConsoleReportHtml {
         }
         @"
 <article id="area$Index" data-kind="$Kind" data-area="$Index" tabindex="-1">
-<div><span class="badge">$($statusLabels[$Kind])</span><small>E0$Index · $($areas[$Index])</small></div>
-<h2>$Title</h2><p>$Observed</p>
-<details open><summary>$(Label 'Impact, owner & verification' 'Impacto, responsable y verificación')</summary>
+<div class="intro"><h2>$($areas[$Index])</h2><p>$Observed</p>
+<a href="#area$Index">$(Label 'View observations' 'Ver observaciones') · $($panels[$Index].count) →</a></div>
+<div class="book">$(EvidencePanel $Index)</div>
+<details open tabindex="-1" id="advice$Index"><summary><span class="badge">$($statusLabels[$Kind])</span>$Title</summary>
 <p><b>$(Label 'Impact' 'Impacto')</b>$Impact</p>
 <p><b>$Owner · $(Label 'Next check' 'Próxima verificación')</b>$Check</p>
 <p>$($sourceLinks -join '<br>')</p></details></article>
@@ -384,12 +634,12 @@ function New-ConsoleReportHtml {
             (Label 'Network team' 'Equipo de redes') `
             (Label 'With separate approval, compare DNS, proxy and TLS results for user and device traffic.' 'Con autorización independiente, comparar DNS, proxy y TLS para tráfico de usuario y equipo.') `
             @('field:connectivity.http.state') 'family-connectivity'
-        Row 5 $(if ($apps) {1} else {2}) `
+        Row 5 $(if ($registrations.Count) {1} else {2}) `
             (Label 'Test application delivery' 'Probar la distribución de aplicaciones') `
-            (Label "Observed software display names · $apps" "Nombres de aplicaciones observados · $apps") `
+            (Label "Software registrations · $($registrations.Count)" "Registros de software · $($registrations.Count)") `
             (Label 'Registrations can overlap and do not prove entitlement or reinstall success.' 'Los registros pueden solaparse y no demuestran derechos de uso ni reinstalación correcta.') `
             (Label 'Application owner' 'Responsable de aplicaciones') `
-            (Label 'Reinstall a required application on the pilot and test launch as a standard user.' 'Reinstalar una aplicación necesaria en el piloto y probarla como usuario estándar.') `
+            (Label 'Confirm required apps and licenses. Verify the installer type and detection rule in Intune. Test installation, launch and updates as a standard user after Autopilot provisioning.' 'Confirmar aplicaciones y licencias. Verificar el instalador y la regla de detección en Intune. Probar la instalación, el inicio y la actualización como usuario estándar tras el aprovisionamiento con Autopilot.') `
             @('field:software.registry.display-name','field:software.msi.display-name','field:software.msix.display-name') 'family-software'
         Row 8 2 (Label 'Verify certificate delivery' 'Verificar la distribución de certificados') `
             (Label "Observed certificate matches · $certs" "Coincidencias de certificados observadas · $certs") `
@@ -429,22 +679,22 @@ $(Get-ConsoleReportStyle)
 <nav id="areas" aria-label="$(Label 'Report areas' 'Áreas del informe')">$($nav -join '')</nav>
 <section id="brief" tabindex="-1">
 <div class="caption">$(Label 'Assessment report' 'Informe de evaluación') · $(Enc $outcome)</div>
-<h1>$heading</h1><p>$lead</p>
-<div class="controls"><b>$(ShowValue (Fact 'field:device.model'))</b><span>Windows · $(ShowValue $ed) · $(ShowValue $build)</span><span>$join</span></div>
+<h1>$(ShowValue (Fact 'field:device.manufacturer')) $(ShowValue (Fact 'field:device.model'))</h1><p>Windows · $(ShowValue $ed) · $(ShowValue $build) &nbsp; · &nbsp; $join</p>
+<div class="controls"><b>$(Label 'Observations' 'Observaciones') · $($Record.observations.Count)</b><span>$(Label 'Collection scopes' 'Ámbitos de recopilación') · $($Record.coverage.Count)</span><a href="#area5">$(Label 'Software registrations' 'Registros de software') · $($registrations.Count)</a></div>
 <small>$network · $(Label "Incomplete scopes $gaps · Denied $denied" "Ámbitos incompletos $gaps · Denegados $denied") · <a href="#diagnostics">$(Label 'Reasons' 'Motivos')</a></small>
 <small>$(Label 'One device. Tenant assignments and cloud reporting remain unverified.' 'Un equipo. Las asignaciones del inquilino y la telemetría en la nube siguen sin verificar.')</small>
 </section>
 <div id="tools" hidden tabindex="-1">
 <div class="controls">
-<input id="search" type="search" placeholder="$(Label 'Search findings, owners, evidence…' 'Buscar hallazgos, responsables, evidencia…')" aria-label="$(Label 'Search findings' 'Buscar hallazgos')">
+<input id="search" type="search" placeholder="$(Label 'Search observations, checks and findings…' 'Buscar observaciones, comprobaciones y hallazgos…')" aria-label="$(Label 'Search findings' 'Buscar hallazgos')">
 <select id="status" aria-label="$(Label 'Status' 'Estado')"><option value="">$(Label 'All statuses' 'Todos los estados')</option>$($options -join '')</select>
 <select id="sort" aria-label="$(Label 'Sort' 'Ordenar')"><option value="">$(Label 'Review order' 'Orden de revisión')</option><option value="kind">$(Label 'Priority' 'Prioridad')</option><option value="area">$(Label 'Area' 'Área')</option></select>
-</div><div class="row"><span id="count" aria-live="polite"></span><div class="controls"><button id="clear">$(Label 'Clear filters' 'Quitar filtros')</button><button id="expand">$(Label 'Expand / collapse' 'Expandir / contraer')</button></div></div>
+</div><div class="row"><span id="count" aria-live="polite"></span><div class="controls"><button id="clear">$(Label 'Clear filters' 'Quitar filtros')</button><button id="expand">$(Label 'Toggle guidance' 'Ver u ocultar orientación')</button></div></div>
 </div>
 <p id="empty" hidden>$(Label 'No matching areas. Clear the filters to see every finding.' 'Sin coincidencias. Quitar los filtros para ver todas las áreas.')</p>
 <div id="rows">$($rows -join '')</div>
 <section id="plan" tabindex="-1"><small>$($areas[9])</small>
-<h2>$(Label 'Sequence the Zero Trust pilot' 'Secuencia del piloto Zero Trust')</h2>
+<h2>$heading</h2><p>$lead</p><h3>$(Label 'Sequence the Zero Trust pilot' 'Secuencia del piloto Zero Trust')</h3>
 <ol><li>$next</li>
 <li>$(Label 'Prove daily access, application delivery and device protection on the pilot. Resolve missing checks with the responsible teams.' 'Validar acceso diario, distribución de aplicaciones y protección en el piloto. Resolver las comprobaciones pendientes con los responsables.')</li>
 <li>$(Label 'Pilot Conditional Access in report-only mode. Verify recovery access, Intune compliance and Defender reporting before enforcing it.' 'Probar el acceso condicional en modo de solo informe. Validar el acceso de recuperación, cumplimiento de Intune y telemetría de Defender antes de exigirlo.')</li></ol>
