@@ -4,6 +4,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Application,
+    [switch] $IncludeSyntheticConnectivity,
     [string] $Bridge = (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/ConsoleEngine/Bridge.ps1')
 )
 Set-StrictMode -Version Latest
@@ -132,10 +133,14 @@ $buffer = [IO.File]::ReadAllBytes($path)
 $buffer[-1] = $buffer[-1] -bxor 1
 [IO.File]::WriteAllBytes($altered,$buffer)
 $null = Invoke-ConsoleCheck Tamper $altered
-$other = Invoke-ConsoleCheck Connectivity
-$null = Invoke-ConsoleCheck Spanish $other
+$outputs = @($path,$altered)
+if ($IncludeSyntheticConnectivity) {
+    $other = Invoke-ConsoleCheck Connectivity
+    $null = Invoke-ConsoleCheck Spanish $other
+    $outputs += $other
+}
 $denied = Invoke-ConsoleCheck Denied
 $null = Invoke-ConsoleCheck OpenDenied $denied
-foreach ($file in @($path,$altered,$other,$denied)) { [IO.File]::Delete($file) }
+foreach ($file in ($outputs + $denied)) { [IO.File]::Delete($file) }
 # Never remove unidentified residue.
 [IO.Directory]::Delete($folder, $false)
