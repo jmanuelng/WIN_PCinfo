@@ -1,0 +1,313 @@
+<!doctype html>
+<!-- #214. Three throwaway operator and consultant journeys, switchable via ?variant=A, B or C. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; base-uri 'none'; form-action 'none'">
+<title>WIN-PCInfo · Prototype</title>
+<style id="reportStyle">
+*{box-sizing:border-box}
+:root{font-family:"Segoe UI",system-ui,sans-serif;font-size:16px;line-height:1.5;color:#142d4b;background:#edf3fa;--ink:#142d4b;--blue:#075bc8;--muted:#506682;--border:#d6e1ef;--pale:#eef5ff;--white:#fff;--orange:#8e4703}
+body,h1,h2,h3,h4,p,ul,ol,figure{margin:0}
+h1,h2,h3{line-height:1.18;letter-spacing:-.033em;font-weight:650;text-wrap:balance}
+h1{font-size:clamp(1.75rem,3vw,2.5rem)}
+h2{font-size:1.4rem}
+h3{font-size:1.12rem}
+p{color:var(--muted);text-wrap:pretty}
+small,.small{font-size:.86rem;line-height:1.45;color:var(--muted)}
+a{color:#064da7;text-decoration-thickness:1px;text-underline-offset:3px}
+svg{vertical-align:middle;flex:none}
+button,select,input{font:inherit;color:inherit}
+button,select,input[type=search]{background:white;border:1px solid #c2d1e5;min-height:2.6rem;font-size:.9375rem;border-radius:8px;padding:.55rem .86rem;max-width:100%}
+select{padding-right:.5rem}
+button,select,summary,label:has(input){cursor:pointer}
+button,.row{display:flex;gap:.55rem;align-items:center}
+button{justify-content:center;line-height:1.3;font-weight:600}
+button:hover,select:hover{background:#f3f8fe;border-color:#7f9abc}
+button:active{transform:translateY(1px)}
+button.primary{border-color:transparent;color:white;background:var(--blue);box-shadow:0 2px 3px #14387a1a}
+button.primary:hover{background:#084ca9}
+button.flat{border-color:transparent;color:var(--blue);background:transparent}
+button.flat:hover{background:#0e65bf0e}
+button.compact,select.compact{min-height:2.1rem;font-size:.83rem;padding:.35rem .6rem;border-radius:6px}
+:focus-visible{outline:3px solid #dd8405;outline-offset:3px}
+[hidden]{display:none!important}
+[tabindex="-1"]:focus{outline:none}
+.row{flex-wrap:wrap}
+.spread{justify-content:space-between}
+.stack{display:grid;gap:1rem}
+.eyebrow{font-size:.754rem;letter-spacing:.12em;text-transform:uppercase;font-weight:750;color:var(--blue)}
+.pill{display:inline-flex;align-items:center;gap:.35rem;font-size:.77rem;font-weight:650;border-radius:6px;color:#194f92;background:#e4f0ff;padding:.24rem .52rem;line-height:1.4}
+.warn{color:var(--orange);background:#fff2d9}
+.bad{color:#a12131;background:#ffebee}
+.muted{color:var(--muted)}
+.mark{background:linear-gradient(135deg,#147be8,#084aba);width:2.1rem;height:2.1rem;border-radius:9px;color:white;display:grid;place-items:center;flex:none}
+.brand{font-weight:720;letter-spacing:-.04em;font-size:1.08rem;flex-wrap:nowrap;white-space:nowrap}
+details>summary{font-weight:600;color:#1251a2}
+details[open]>summary{margin-bottom:.65rem}
+@media(max-width:640px){:root{font-size:15px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+.report{--blue:#135bbd;background:#f3f6fb;color:var(--ink);min-height:100vh}
+.rbar,.rinner,.head{max-width:1470px;margin:auto}
+.rbar{padding:1rem 3%;gap:1rem}
+.rbar>div{gap:.5rem}
+.rinner{display:grid;grid-template-columns:225px minmax(0,1fr);align-items:start;gap:clamp(16px,2.6vw,42px);padding:2rem 3% 2rem}
+.rbody{min-width:0}
+.rail{display:grid;gap:.2rem;position:sticky;top:1rem;max-height:calc(100vh - 10rem);overflow:auto;padding:4px}
+.rail a{display:flex;align-items:center;gap:.7rem;color:#3a5370;text-decoration:none;font-size:.92rem;padding:.58rem .76rem;border-radius:7px;font-weight:520}
+.rail span{font-size:.76rem;color:#577694;font-variant-numeric:tabular-nums}
+.rail a:hover,.rail a[aria-current]{color:#0456b3;background:#dceafa}
+.rail a[aria-current]{font-weight:700}
+.head{padding:1.9rem 3%;background:#123664;color:white;border-radius:15px;display:grid;gap:.65rem}
+.head p,.head small{color:#d7e7ff}
+.head .eyebrow{color:#acd4ff}
+.head h1{font-size:clamp(1.55rem,3vw,2.25rem)}
+.head>p{max-width:70ch}
+.head .summary{display:flex;flex-wrap:wrap;gap:.8rem 1.2rem;border-top:1px solid #ffffff42;padding-top:.84rem;font-size:.9rem}
+.rtools{padding:1.3rem 0 .65rem;gap:.55rem}
+.rtools input{flex:1;min-width:130px}
+.rtools select{max-width:min(17rem,100%)}
+.rtools button{padding-inline:.72rem}
+.resultcount{font-weight:600;color:var(--muted);font-size:.84rem}
+.reviewlist{display:grid;gap:1rem;margin:1rem 0;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.rbox,.reviewitem,#rtools,.report tr{scroll-margin-block:7rem 1rem}
+.reviewitem,.rbox{min-width:0;border:1px solid var(--border);border-radius:13px;background:#fff;padding:1.3rem;overflow-wrap:anywhere}
+.reviewitem h2{font-size:1.21rem;margin:.85rem 0 .5rem}
+.reviewitem p{font-size:.96rem}
+.reviewitem .num{color:#5e7189;font-variant-numeric:tabular-nums;font-size:.808rem}
+.reviewitem details{border-top:1px solid var(--border);padding-top:.8rem;margin-top:.85rem;font-size:.92rem}
+.reviewitem details p{margin-top:.6rem}
+.reviewitem b{color:var(--ink);display:block}
+.rbox{margin-top:1.25rem}
+.rbox h2{margin-bottom:.95rem}
+.rbox li{margin:.6rem 0}
+.rbox ol{padding-left:1.25rem}
+.rbox tr:nth-child(even){background:#f5f9fd}
+.report table{width:100%;border-collapse:collapse;font-size:.9rem;text-align:left}
+.report td,.report th{border-bottom:1px solid var(--border);padding:.65rem .55rem;vertical-align:top}
+.report th{font-weight:600;color:var(--muted)}
+.report details>summary{font-size:.94rem}
+.sources{padding:1.45rem 0;display:grid;gap:.5rem}
+.sources a{font-size:.9rem}
+.rnavtools{padding:.4rem 0}
+.rB{background:white}
+.rB .rbar{border-bottom:1px solid var(--border)}
+.rB .rinner,.rC .rinner{display:block;padding-top:.15rem}
+.rB .rail,.rC .rail{z-index:1;position:sticky;top:0;display:flex;flex-wrap:wrap;background:white;border-bottom:1px solid var(--border);margin-bottom:1.25rem;gap:0}
+.rB .rail a,.rC .rail a{padding:.45rem .7rem;font-size:.85rem}
+.rB .rail span,.rC .rail span{display:none}
+.rB .head{background:#ebf3fc;color:var(--ink);border-radius:8px;padding:1.3rem}
+.rB .head p,.rB .head small,.rB .head .eyebrow{color:#335b87}
+.rB .head .summary{border-color:#cddced}
+.rB .reviewlist{display:block;border:1px solid var(--border);border-radius:8px}
+.rB .reviewitem{border:0;border-bottom:1px solid var(--border);padding:.9rem;border-radius:0;display:grid;align-items:start;grid-template-columns:minmax(128px,19%) 27% 1fr;gap:1rem}
+.rB .reviewitem:nth-child(even){background:#f6f9fd}
+.rB .reviewitem h2,.rB .reviewitem p,.rB .reviewitem details summary{font-size:.92rem;margin:0}
+.rB .reviewitem details{grid-column:2/-1;margin-top:0;padding:0;border:0}
+.rB .reviewitem details p{margin-top:.5rem}
+.rC{background:#fafbfe}
+.rC .rinner,.rC .rbar{max-width:1030px}
+.rC .rail{background:#fafbfe}
+.rC .head{background:none;color:#10284b;padding:1.6rem 0;border-radius:0;border-top:4px solid var(--blue)}
+.rC .head .eyebrow{color:var(--blue)}
+.rC .head h1{font-family:Georgia,serif;font-size:clamp(2rem,4vw,3.25rem);font-weight:normal;line-height:1.08}
+.rC .head p,.rC .head small{color:#435d7f}
+.rC .head .summary{border-color:var(--border)}
+.rC .reviewlist{grid-template-columns:1fr;gap:0}
+.rC .reviewitem{background:none;border:0;border-top:1px solid #bbcbdc;border-radius:0;padding:1.5rem 0;display:grid;grid-template-columns:25% 1fr;gap:.75rem 1rem}
+.rC .reviewitem .row{grid-row:1/4;align-self:start;align-items:start;display:grid}
+.rC .reviewitem :is(h2,p,details){grid-column:2}
+.rC .reviewitem h2{font-family:Georgia,serif;font-size:1.55rem;font-weight:400;margin:0}
+.rC .reviewitem details{padding:0;margin:0;border:0}
+.rC .reviewitem p{font-size:1rem}
+.rC .rbox{background:none;border-radius:0;border:0;border-top:2px solid var(--ink);padding-inline:0}
+.rC .rbox:first-of-type{border-left:3px solid var(--blue);padding-left:1.2rem;border-top:0}
+@media(max-width:980px){
+ .reviewlist{grid-template-columns:1fr}
+ .rinner{grid-template-columns:185px minmax(0,1fr)}
+ .rB .reviewitem{grid-template-columns:155px 1fr}
+ .rB .reviewitem p{grid-column:2}
+}
+@media(max-width:760px),(max-height:570px){
+ .rinner{display:block;padding-top:.4rem}
+ .rail,.rB .rail,.rC .rail{display:flex;position:sticky;top:0;z-index:1;background:white;overflow:auto;flex-wrap:nowrap;margin-bottom:1rem}
+ .rail a{white-space:nowrap}
+ .rail span{display:none}
+ .rC .reviewitem,.rB .reviewitem{display:block}
+ .reviewitem h2,.rB .reviewitem h2,.rC .reviewitem h2{margin:.75rem 0}
+ .rB .reviewitem details,.rC .reviewitem details{margin-top:.75rem}
+ .report .rbox{overflow-x:auto}
+ .rbox table{min-width:490px}
+ .rtools input{flex-basis:100%}
+ .rbar .brand{font-size:1rem}
+}
+@media print{
+ :root{font-size:10pt}
+ .report,.head{background:white!important;color:#172640!important}
+ .report .head :is(p,small,.eyebrow){color:#33455b!important}
+ .rinner{display:block!important;padding:0}
+ .head{padding:.7rem 0}
+ .rbar button,.rbar select,.rtools,.rail,.resultcount,.rnavtools,.prototypebar,dialog,.rbar .noPrint{display:none!important}
+ .reviewlist{display:block!important}
+ .rC .reviewitem .row{display:flex}
+ .reviewitem,.rB .reviewitem,.rC .reviewitem{display:block;padding:.65rem 0;border:none;border-top:1px solid #a7b9c9;break-inside:avoid;border-radius:0}
+ .reviewitem h2{margin:.3rem 0}
+ .reviewitem details{border:0;padding:0;margin:.3rem 0}
+ .reviewitem details>summary{display:none}
+ .reviewitem details::details-content{display:block;content-visibility:visible}
+ .report .rbox{overflow:visible}
+ .report .rbox table{min-width:0;table-layout:fixed}
+ .report .rbox tr>:first-child{width:12%}
+ .report .rbox tr>:last-child{width:42%}
+ .report tr{break-inside:avoid}
+ .rbox{padding:.75rem 0;border:0}
+ .report.summaryPrint .reviewitem details,.report.summaryPrint #sources,.report.summaryPrint #evidence{display:none}
+ .rbox[hidden],.reviewitem[hidden],tr[hidden]{display:none!important}
+ @page{margin:13mm}
+}
+</style>
+<link rel="stylesheet" href="application.css">
+</head>
+<body>
+<main id="root"></main>
+<noscript>
+<p>Script-free preview · Fictional Finance case. Enable scripting for the interactive application. / Vista sin scripts · Caso ficticio de Finanzas. Habilita los scripts para la aplicación interactiva.</p>
+<div class="report rA" lang="en">
+    <div class="rbar row spread"><div class="row"><div class="brand row"><span class="mark"><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3z M8 21h8 M12 17v4"/></svg></span>WIN-PCInfo</div><span class="pill">Synthetic data</span></div>
+      <div class="row noPrint" id="rcontrols" hidden>
+        <button data-print="summary"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6 M6 17H3V9h18v8h-3 M6 14h12v7H6z M17 12h1"/></svg>Print summary</button>
+        <button data-print="all" class="flat">Print all</button>
+        <span id="inapp" class="row"></span>
+      </div>
+    </div>
+    <div class="rinner">
+      <nav class="rail" aria-label="Assessment report"><a href="#overview" data-area="0" aria-current="true"><span>01</span>Overview</a><a href="#finding1-E09" data-area="1" ><span>02</span>Device & Windows</a><a href="#finding2-E02" data-area="2" ><span>03</span>Identity & access</a><a href="#finding3-E03" data-area="3" ><span>04</span>Management</a><a href="#finding4-E04" data-area="4" ><span>05</span>Endpoint security</a><a href="#finding5-E07" data-area="5" ><span>06</span>Applications</a><a href="#finding6-E01" data-area="6" ><span>07</span>Resources</a><a href="#finding7-E05" data-area="7" ><span>08</span>Connectivity</a><a href="#finding8-E08" data-area="8" ><span>09</span>Certificates</a><a href="#plan" data-area="9" ><span>10</span>Migration plan</a><a href="#evidence" data-area="10" ><span>11</span>Evidence</a></nav>
+      <div class="rbody">
+        <section id="overview" class="head" tabindex="-1">
+          <div class="eyebrow">Assessment report · Completed · Fictional case</div>
+          <h1>Test remote access before a wipe</h1><p>A mapped Finance drive and a certificate-based VPN may need to be restored together. Prove the connection on a native Entra pilot first.</p>
+          <div class="summary"><b>Finance laptop</b><span>Windows 10 Enterprise · 22H2</span><span>Microsoft Entra hybrid joined</span></div>
+          <small>Operator context: Using corporate VPN · Connectivity enabled · Elevated checks allowed</small>
+          <small>One device. Tenant assignments and actual cloud reporting remain unverified. </small>
+        </section>
+
+        <div id="rtools" hidden>
+          <div class="rtools row">
+            <input type="search" id="rsearch" aria-label="Search findings" placeholder="Search findings, owners, evidence…">
+            <select aria-label="Filter by status" id="rfilter"><option value="0" selected>All statuses</option><option value="1" >Ready</option><option value="2" >Attention required</option><option value="3" >Potential blocker</option><option value="4" >Investigate</option><option value="5" >Not assessed</option><option value="6" >Not applicable</option></select>
+            <select aria-label="Sort findings" id="rsort"><option value="0" selected>Review order</option><option value="1" >Blockers first</option><option value="2" >By section</option></select>
+          </div>
+          <div class="row spread rnavtools">
+            <span class="resultcount" id="rcount" aria-live="polite"></span>
+            <div class="row"><button class="flat compact" id="rclear">Clear filters</button>
+            <button class="compact" id="rexpand" data-open="Expand all" data-close="Collapse all">Expand all</button></div>
+          </div>
+        </div>
+        <div class="reviewlist" id="rlist"><article id="finding6-E01" class="reviewitem" data-idx="6" data-kind="2" data-ref="E01">
+      <div class="row spread"><span class="pill bad">Potential blocker</span><span class="num">E01 · Resources</span></div>
+      <h2>Prove access to Finance before a wipe</h2>
+      <p>F: maps to the Finance share. The VPN client uses a device certificate.</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>A new profile may lack both the tunnel and the drive mapping. A configured mapping does not prove reachability.</p>
+        <p><b>Network + Finance · Next check</b>Provision a pilot certificate and VPN. Sign in from home and open a test file on F: before retiring the original PC.</p>
+        <p><a href="#E01" data-proof="E01">E01 · Drive mappings · VPN profile · User</a></p>
+      </details>
+    </article><article id="finding2-E02" class="reviewitem" data-idx="2" data-kind="1" data-ref="E02">
+      <div class="row spread"><span class="pill warn">Attention required</span><span class="num">E02 · Identity & access</span></div>
+      <h2>Plan a new Entra join</h2>
+      <p>Microsoft Entra hybrid joined. The device also belongs to Active Directory.</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>An in-place identity switch is not a supported conversion. Windows Autopilot Reset cannot convert this hybrid device.</p>
+        <p><b>Identity team · Next check</b>Confirm backup and Autopilot profile assignment. Pilot a replacement or a full wipe and Autopilot provisioning to native Entra join.</p>
+        <p><a href="#E02" data-proof="E02">E02 · Windows join APIs · Device</a></p>
+      </details>
+    </article><article id="finding3-E03" class="reviewitem" data-idx="3" data-kind="1" data-ref="E03">
+      <div class="row spread"><span class="pill warn">Attention required</span><span class="num">E03 · Management</span></div>
+      <h2>Resolve competing update policies</h2>
+      <p>Cached domain policy points to WSUS. MDM also reports a quality update deferral.</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>Update ownership after reprovisioning is uncertain.</p>
+        <p><b>Endpoint team · Next check</b>Map GPO settings to Intune. Verify the pilot update source before retiring WSUS policy.</p>
+        <p><a href="#E03" data-proof="E03">E03 · MDM result · applied policy · Device</a></p>
+      </details>
+    </article><article id="finding4-E04" class="reviewitem" data-idx="4" data-kind="3" data-ref="E04">
+      <div class="row spread"><span class="pill warn">Investigate</span><span class="num">E04 · Endpoint security</span></div>
+      <h2>Confirm Defender telemetry</h2>
+      <p>Defender Antivirus is passive. A third-party AV is registered. The endpoint sensor is running.</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>Local service state cannot establish recent reporting to Defender XDR.</p>
+        <p><b>Security operations · Next check</b>Verify onboarding and last contact in Defender XDR before changing endpoint protection.</p>
+        <p><a href="#E04" data-proof="E04">E04 · AV status · sensor service · Administrator</a></p>
+      </details>
+    </article><article id="finding7-E05" class="reviewitem" data-idx="7" data-kind="0" data-ref="E05">
+      <div class="row spread"><span class="pill ">Ready</span><span class="num">E05 · Connectivity</span></div>
+      <h2>User sign-in path</h2>
+      <p>DNS and TLS succeeded for the Microsoft sign-in service via the user proxy.</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>This confirms transport only. Authentication was not tested.</p>
+        <p><b>Identity team · Next check</b>Verify sign-in with an authorized pilot account.</p>
+        <p><a href="#E05" data-proof="E05">E05 · DNS · TLS · User</a></p>
+      </details>
+    </article><article id="finding7-E06" class="reviewitem" data-idx="7" data-kind="2" data-ref="E06">
+      <div class="row spread"><span class="pill bad">Potential blocker</span><span class="num">E06 · Connectivity</span></div>
+      <h2>Device service path</h2>
+      <p>The enrollment service returned a proxy challenge (407) under SYSTEM.</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>Enrollment may fail even if user sign-in works. The service and sign-in targets differ.</p>
+        <p><b>Network team · Next check</b>Validate proxy policy for device traffic and repeat the approved enrollment test.</p>
+        <p><a href="#E06" data-proof="E06">E06 · WinHTTP · TLS · SYSTEM</a></p>
+      </details>
+    </article><article id="finding5-E07" class="reviewitem" data-idx="5" data-kind="1" data-ref="E07">
+      <div class="row spread"><span class="pill warn">Attention required</span><span class="num">E07 · Applications</span></div>
+      <h2>Repackage the finance client</h2>
+      <p>Ledger Desktop 5.2 · x86 · MSI</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>Local registration proves neither entitlement nor reinstall success.</p>
+        <p><b>App owner · Next check</b>Assign a pilot package and validate launch with a standard user.</p>
+        <p><a href="#E07" data-proof="E07">E07 · Application registrations · Device</a></p>
+      </details>
+    </article><article id="finding8-E08" class="reviewitem" data-idx="8" data-kind="1" data-ref="E08">
+      <div class="row spread"><span class="pill warn">Attention required</span><span class="num">E08 · Certificates</span></div>
+      <h2>Replace the VPN certificate</h2>
+      <p>The VPN profile references a machine certificate that expires in 28 days.</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>The current credential will not follow a wipe.</p>
+        <p><b>PKI · Next check</b>Test certificate delivery and renewal on the pilot device. Do not copy private keys.</p>
+        <p><a href="#E08" data-proof="E08">E08 · VPN profile · certificate metadata · Device</a></p>
+      </details>
+    </article><article id="finding1-E09" class="reviewitem" data-idx="1" data-kind="0" data-ref="E09">
+      <div class="row spread"><span class="pill ">Ready</span><span class="num">E09 · Device & Windows</span></div>
+      <h2>Review the device baseline</h2>
+      <p>Windows 10 Enterprise · 22H2 · x64 · 16 GB RAM · TPM 2.0</p>
+      <details open><summary>Impact, owner & verification</summary>
+        <p><b>Impact</b>The observed TPM meets this pilot prerequisite. Autopilot registration remains unknown.</p>
+        <p><b>Endpoint team · Next check</b>Verify OS lifecycle, firmware and model eligibility before rollout.</p>
+        <p><a href="#E09" data-proof="E09">E09 · Windows · hardware inventory · Device</a></p>
+      </details>
+    </article></div>
+        <section id="plan" class="rbox" tabindex="-1"><div class="eyebrow">Migration plan</div>
+    <h2>Sequence the Zero Trust pilot</h2>
+    <ol><li>Preserve a fallback device. Test Finance access, data restore and certificate delivery on a replacement.</li><li>Verify Autopilot assignment before any full wipe. Test native Entra sign-in, VPN and app launch.</li><li>Pilot Conditional Access in report-only mode. Confirm recovery access, device compliance and Defender reporting before enforcement.</li></ol></section>
+        <section class="rbox" id="evidence" tabindex="-1"><h2>Technical evidence</h2>
+    <small>Synthetic record v2 · 10:42 local time. Only the sample session is represented.</small>
+    <table><thead><tr><th>ID</th><th>Source</th><th>Context</th><th>Observation</th></tr></thead>
+    <tbody><tr id="E01" tabindex="-1" data-eref="E01"><td><a href="#finding6-E01" data-return="E01">E01</a></td><td>Drive mappings · VPN profile</td><td>User</td><td>F: maps to the Finance share. The VPN client uses a device certificate.</td></tr><tr id="E02" tabindex="-1" data-eref="E02"><td><a href="#finding2-E02" data-return="E02">E02</a></td><td>Windows join APIs</td><td>Device</td><td>Microsoft Entra hybrid joined. The device also belongs to Active Directory.</td></tr><tr id="E03" tabindex="-1" data-eref="E03"><td><a href="#finding3-E03" data-return="E03">E03</a></td><td>MDM result · applied policy</td><td>Device</td><td>Cached domain policy points to WSUS. MDM also reports a quality update deferral.</td></tr><tr id="E04" tabindex="-1" data-eref="E04"><td><a href="#finding4-E04" data-return="E04">E04</a></td><td>AV status · sensor service</td><td>Administrator</td><td>Defender Antivirus is passive. A third-party AV is registered. The endpoint sensor is running.</td></tr><tr id="E05" tabindex="-1" data-eref="E05"><td><a href="#finding7-E05" data-return="E05">E05</a></td><td>DNS · TLS</td><td>User</td><td>DNS and TLS succeeded for the Microsoft sign-in service via the user proxy.</td></tr><tr id="E06" tabindex="-1" data-eref="E06"><td><a href="#finding7-E06" data-return="E06">E06</a></td><td>WinHTTP · TLS</td><td>SYSTEM</td><td>The enrollment service returned a proxy challenge (407) under SYSTEM.</td></tr><tr id="E07" tabindex="-1" data-eref="E07"><td><a href="#finding5-E07" data-return="E07">E07</a></td><td>Application registrations</td><td>Device</td><td>Ledger Desktop 5.2 · x86 · MSI</td></tr><tr id="E08" tabindex="-1" data-eref="E08"><td><a href="#finding8-E08" data-return="E08">E08</a></td><td>VPN profile · certificate metadata</td><td>Device</td><td>The VPN profile references a machine certificate that expires in 28 days.</td></tr><tr id="E09" tabindex="-1" data-eref="E09"><td><a href="#finding1-E09" data-return="E09">E09</a></td><td>Windows · hardware inventory</td><td>Device</td><td>Windows 10 Enterprise · 22H2 · x64 · 16 GB RAM · TPM 2.0</td></tr></tbody></table></section>
+        <footer class="sources" id="sources">
+          <strong>Microsoft Learn · reviewed 12 Dec 2026</strong>
+          <small>Optional links open online. This offline report does not contact Microsoft.</small>
+          <a target="_blank" rel="noreferrer" href="https://learn.microsoft.com/intune/solutions/cloud-native-endpoints/entra-join-types">Plan Microsoft Entra join ↗</a>
+          <a target="_blank" rel="noreferrer" href="https://learn.microsoft.com/en-us/windows/deployment/windows-autopilot/windows-autopilot-reset">Windows Autopilot Reset limitations ↗</a>
+          <small>WIN-PCInfo · Fictional sample only. No PC was assessed.</small>
+        </footer>
+      </div>
+    </div>
+  </div>
+</noscript>
+<script src="shared.js"></script>
+<script src="sample.js"></script>
+<script src="report.js"></script>
+<script src="operator.js"></script>
+<script src="journey.js"></script>
+</body>
+</html>
