@@ -1,0 +1,119 @@
+using System.Windows;
+using System.Windows.Controls;
+
+namespace WinPCInfo;
+
+public partial class MainWindow
+{
+    private void Results()
+    {
+        if (page is Page.Opening or Page.ClosingReport)
+        {
+            TitleAndLead(page == Page.Opening ? T("Opening report", "Abriendo el informe")
+                : T("Closing report", "Cerrando el informe"),
+                T("Keep this window open while the report is being processed.", "Mantén la ventana abierta mientras se procesa el informe."));
+            return;
+        }
+        if (page == Page.Viewing)
+        {
+            TitleAndLead(T("Report open", "Informe abierto"),
+                T("Read the report in the separate window. Close it here when you finish to remove the temporary viewing copy.",
+                    "Lee el informe en la ventana independiente. Al terminar, ciérralo aquí para eliminar la copia temporal."));
+            Detail("lock", T("Protected package", "Paquete protegido"), package);
+            Actions.Children.Add(ActionButton("CloseReport", T("Close report", "Cerrar informe"), () =>
+            {
+                Go(Page.ClosingReport);
+                engine.CloseReport();
+            }, true));
+            return;
+        }
+
+        TitleAndLead(existing ? T("Saved report", "Informe guardado")
+            : partialResult ? T("Assessment cancelled", "Evaluación cancelada")
+            : T("Your results are ready", "Resultados disponibles"),
+            existing ? T("Keep the package in a private folder.", "Conserva el paquete en una carpeta privada.")
+            : T("Your Windows account can open the encrypted report and assessment record. Keep the package private.",
+                "Tu cuenta de Windows puede abrir el informe y el registro cifrados. Mantén el paquete en privado."));
+        if (failure == "Viewer")
+            Detail("warning", T("Report viewer unavailable", "Visor de informes no disponible"),
+                T("Ask IT to check Microsoft Edge WebView2 before reopening this protected package.",
+                    "Pide a TI que revise Microsoft Edge WebView2 antes de volver a abrir este paquete protegido."), true);
+        else if (failure == "Open")
+            Detail("warning", T("Report could not be opened", "No se pudo abrir el informe"),
+                T("Check that this is the original package and that you’re using the Windows account that created it.",
+                    "Comprueba que el paquete sea el original y que estés usando la cuenta de Windows que lo creó."), true);
+        else if (viewed)
+            Detail("check", T("Viewing closed", "Vista cerrada"),
+                T("The temporary viewing copy was removed.", "Se eliminó la copia temporal de lectura."));
+        if (partialResult)
+            Detail("warning", T("Partial report saved", "Informe parcial guardado"),
+                T("The assessment stopped before all checks finished. See the report for available results and gaps.",
+                    "La evaluación se detuvo antes de terminar las pruebas. Consulta los resultados disponibles y los datos pendientes en el informe."), true);
+        else if (!existing)
+        {
+            string coverage = localOnly
+                ? T("Local Only. No assessment network requests.", "Solo local. Sin solicitudes de red de evaluación.")
+                : engine.IsDemo ? T("Connectivity results are simulated.", "Los resultados de conectividad son simulados.")
+                : T("See the report for connectivity details.", "Consulta la conectividad en el informe.");
+            if (gaps) coverage += T(" Some checks were incomplete. See the report for limits.",
+                " Algunas comprobaciones quedaron incompletas. Consulta los límites en el informe.");
+            Detail(gaps ? "warning" : "check", gaps ? T("Completed with gaps", "Completado con áreas pendientes")
+                : T("Completed", "Completado"), coverage, gaps);
+        }
+        Detail("lock", T("Package location", "Ubicación del paquete"), package);
+        if (failure is not ("Open" or "Viewer"))
+            Actions.Children.Add(ActionButton("OpenReport", viewed ? T("Reopen report", "Volver a abrir")
+                : T("Open report", "Abrir informe"), OpenReport, true, "report"));
+        Actions.Children.Add(ActionButton("Restart", T("Start again", "Empezar de nuevo"), Restart));
+    }
+
+    private void Failure()
+    {
+        var (title, reason) = failure switch
+        {
+            "Unsigned" => (T("This copy is unsigned", "Esta copia no está firmada"),
+                T("Ask the person who supplied WIN-PCInfo for the signed private build. Extract the complete ZIP before opening it.",
+                    "Pide a quien te entregó WIN-PCInfo la versión privada firmada. Extrae todo el ZIP antes de abrirlo.")),
+            "Integrity" => (T("Cannot verify this copy", "No se pudo verificar esta copia"),
+                T("Obtain a verified package from your IT team and extract all files together into a new folder.",
+                    "Solicita un paquete verificado a TI y extrae todos los archivos juntos en una carpeta nueva.")),
+            "Runtime" => (T("PowerShell is unavailable", "PowerShell no está disponible"),
+                T("This private build needs the exact Microsoft-signed PowerShell 7.x version verified when packaged (7.6 or later). Ask IT for the matching build.",
+                    "Esta versión privada necesita la versión de PowerShell 7.x firmada por Microsoft y verificada al empaquetar (7.6 o posterior). Solicita a TI la versión exacta.")),
+            "Policy" => (T("Windows blocked the application", "Windows bloqueó la aplicación"),
+                T("Ask your IT team for an approved copy that can run under your organization’s policy.",
+                    "Solicita a TI una copia aprobada que cumpla las directivas de tu organización.")),
+            "Folder" => (T("Choose another folder", "Elige otra carpeta"),
+                T("Select a writable, private folder on a fixed local drive. Review and approve the updated plan before starting.",
+                    "Selecciona una carpeta privada con permiso de escritura en una unidad local fija. Revisa y aprueba el plan antes de iniciar.")),
+            "Cleanup" => (T("Cleanup needs attention", "La limpieza requiere atención"),
+                T("Temporary files or processes may remain. Keep the folder private and contact IT before starting another assessment.",
+                    "Pueden quedar archivos temporales o procesos. Mantén la carpeta en privado y contacta con TI antes de volver a iniciar.")),
+            _ => (T("The session stopped", "La sesión se detuvo"),
+                T("The final result could not be confirmed. Keep the folder private and ask IT to check the session.",
+                    "No se pudo confirmar el resultado final. Mantén la carpeta en privado y pide a TI que revise la sesión."))
+        };
+        TitleAndLead(title, engine.Blocker.Length > 0 ? T("No assessment started.", "No se inició ninguna evaluación.") : "");
+        Detail("warning", T("What to do next", "Siguiente paso"), reason, true);
+        if (failure == "Folder" && engine.Blocker.Length == 0)
+            Actions.Children.Add(ActionButton("ChangeOptions", T("Change options", "Editar opciones"),
+                () => { failure = ""; Go(Page.Options); }, true));
+        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, failure != "Folder"));
+    }
+
+    private void Stopped()
+    {
+        if (page == Page.ShuttingDown)
+        {
+            TitleAndLead(T("Closing safely", "Cerrando de forma segura"),
+                T("Waiting for the session to stop.", "Esperando a que se detenga la sesión."));
+            return;
+        }
+        bool declined = page == Page.Declined;
+        TitleAndLead(declined ? T("Assessment declined", "Evaluación rechazada")
+            : T("Assessment cancelled", "Evaluación cancelada"),
+            declined ? T("No checks ran. No report was created.", "No se realizaron pruebas ni se creó ningún informe.")
+            : T("The session stopped. No report was saved.", "La sesión se detuvo. No se guardó ningún informe."));
+        Actions.Children.Add(ActionButton("Restart", T("Start again", "Empezar de nuevo"), Restart, true));
+    }
+}

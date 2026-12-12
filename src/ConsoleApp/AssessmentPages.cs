@@ -1,0 +1,188 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace WinPCInfo;
+
+public partial class MainWindow
+{
+    private void TitleAndLead(string heading, string intro)
+    {
+        Headline.Text = heading;
+        Lead.Text = intro;
+        Lead.Margin = new Thickness(0, 0, 0, page == Page.Review ? 7 : 20);
+        Actions.Margin = new Thickness(0, page == Page.Review ? 9 : 23, 0, 0);
+        Lead.Visibility = intro.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Detail(string icon, string title, string text, bool warning = false)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(Label(title, 15, warning ? Amber : Ink, true));
+        var description = Label(text, 14, Muted);
+        description.Margin = new Thickness(0, 4, 0, 0);
+        description.LineHeight = 20;
+        stack.Children.Add(description);
+        PageContent.Children.Add(new Border
+        {
+            Child = WithIcon(stack, icon, warning ? Amber : Accent, 22, top: true),
+            BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 8)
+        });
+    }
+
+    private void Welcome()
+    {
+        TitleAndLead(T("Assessment overview", "Resumen de la evaluación"), engine.IsDemo
+            ? T("Try the full workflow with a fictional PC. You can create and reopen an encrypted sample report.",
+                "Prueba el proceso con un equipo ficticio. Puedes crear y volver a abrir un informe de ejemplo cifrado.")
+            : T("See what’s on this PC and create a private report for your IT team. Review the plan before anything starts.",
+                "Conoce este equipo y crea un informe privado para TI. Revisa el plan antes de iniciar."));
+        var inventory = new StackPanel();
+        foreach (var (icon, label) in new[]
+        {
+            ("screen", T("Device & Windows", "Equipo y Windows")),
+            ("user", T("Identity & management", "Identidad y administración")),
+            ("shield", T("Endpoint protection", "Protección del equipo")),
+            ("apps", T("Apps & resources", "Aplicaciones y recursos")),
+            ("wifi", T("Network & certificates", "Red y certificados"))
+        })
+        {
+            var included = Label(T("Included", "Incluido"), 13, Accent);
+            DockPanel.SetDock(included, Dock.Right);
+            inventory.Children.Add(new Border
+            {
+                BorderBrush = Line, BorderThickness = new Thickness(0, inventory.Children.Count > 0 ? 1 : 0, 0, 0),
+                Padding = new Thickness(14, 15, 14, 15),
+                Child = new DockPanel { Children = { included, WithIcon(Label(label, 15, Ink, true), icon, Accent) } }
+            });
+        }
+        PageContent.Children.Add(Frame(inventory));
+        Actions.Children.Add(ActionButton("GetStarted", T("Get started", "Comenzar"), () => Go(Page.Options), true, "arrow"));
+        Actions.Children.Add(ActionButton("OpenExisting", T("Open saved report", "Abrir informe guardado"), OpenExisting, symbol: "folder"));
+    }
+
+    private void Options()
+    {
+        TitleAndLead(T("Choose your options", "Elegir opciones"),
+            T("All local categories are included. You’ll review the plan next.",
+                "Se incluyen todas las categorías locales. A continuación revisarás el plan."));
+        var network = Identify(new CheckBox
+        {
+            IsChecked = !localOnly, FontWeight = FontWeights.SemiBold, VerticalContentAlignment = VerticalAlignment.Center,
+            Content = Label(T("Check Microsoft connectivity", "Probar conectividad de Microsoft"), 15, Ink, true)
+        }, "Connectivity", T("Check Microsoft connectivity", "Probar conectividad de Microsoft"));
+        var hint = Label("", 14, Muted);
+        hint.Margin = new Thickness(0, 5, 0, 0);
+        void RefreshChoice()
+        {
+            localOnly = network.IsChecked != true;
+            hint.Text = localOnly
+                ? T("Local Only. No assessment network requests.", "Solo local. Sin solicitudes de red de evaluación.")
+                : T("Turn off for Local Only.", "Desactiva para usar Solo local.");
+        }
+        RefreshChoice();
+        network.Checked += (_, _) => { RefreshChoice(); BuildSession(); };
+        network.Unchecked += (_, _) => { RefreshChoice(); BuildSession(); };
+        PageContent.Children.Add(Frame(new StackPanel { Children = { network, hint } }, Pale, 15));
+
+        var caption = T("Report language", "Idioma del informe");
+        var language = Identify(new ComboBox
+        {
+            Width = 150, ItemsSource = new[] { "English", "Español" }, SelectedIndex = reportSpanish ? 1 : 0
+        }, "ReportLanguage", caption);
+        language.SelectionChanged += (_, _) => { reportSpanish = language.SelectedIndex == 1; BuildSession(); };
+        DockPanel.SetDock(language, Dock.Right);
+        PageContent.Children.Add(new DockPanel
+        {
+            Margin = new Thickness(0, 20, 0, 20),
+            Children = { language, WithIcon(Label(caption, 15, Ink, true), "report", Accent) }
+        });
+        Detail("lock", T("Save protected results in", "Guardar resultados protegidos en"), folder);
+        PageContent.Children.Add(ActionButton("Browse", T("Choose folder", "Elegir carpeta"), ChooseFolder, symbol: "folder"));
+        var hintAccess = Label(T("Only your Windows account can open the encrypted package. Keep it in a private local folder.",
+            "Solo tu cuenta de Windows puede abrir el paquete cifrado. Guárdalo en una carpeta local privada."), 14, Muted);
+        hintAccess.Margin = new Thickness(0, 12, 0, 0);
+        PageContent.Children.Add(hintAccess);
+        Actions.Children.Add(ActionButton("Back", T("Back", "Atrás"), () => Go(Page.Welcome)));
+        Actions.Children.Add(ActionButton("Continue", T("Continue", "Continuar"), () => Go(Page.Review), true, "arrow"));
+    }
+
+    private void Review()
+    {
+        TitleAndLead(T("Review before starting", "Revisar antes de iniciar"),
+            T("Check your plan before approval.", "Revisa el plan antes de aprobarlo."));
+        Detail("steps", engine.IsDemo ? T("Fictional data", "Datos ficticios") : T("Read-only checks", "Comprobaciones de solo lectura"),
+            T("Device, accounts, policies, security, apps, shared resources, network and certificate details. No passwords or document contents.",
+                "Equipo, cuentas, directivas, seguridad, aplicaciones, recursos compartidos, red y certificados. Sin contraseñas ni contenido de documentos."));
+        Detail("wifi", Connection, localOnly
+            ? T("No assessment network requests. Access to Microsoft services will remain untested.",
+                "Sin solicitudes de red de evaluación. No se probará el acceso a los servicios de Microsoft.")
+            : (engine.IsDemo ? T("Simulated only. ", "Solo simulación. ") : "") +
+              T("Standard user DNS, TCP, TLS and HTTPS HEAD checks on port 443 for enrollment, registration and sign-in.",
+                "Pruebas de DNS, TCP, TLS y HTTPS HEAD por el puerto 443 como usuario estándar para inscripción, registro e inicio de sesión.") +
+              "\nenterpriseenrollment-s.manage.microsoft.com\nenterpriseregistration.windows.net\nlogin.microsoftonline.com");
+        Detail("shield", T("Administrator access", "Acceso de administrador"), engine.IsDemo
+            ? T("Simulated as granted. Windows won’t request permission.", "Se simula el permiso concedido. Windows no solicitará permisos.")
+            : T("Windows may request permission. Declining skips privileged checks. A SYSTEM check can detect the MDM provider.",
+                "Windows puede solicitar permiso. Si lo rechazas se omiten pruebas privilegiadas. Una prueba de SYSTEM puede detectar el proveedor MDM."));
+        Detail("lock", T("Encrypted for your Windows account", "Cifrado para tu cuenta de Windows"), ReportLocale + " · HTML + JSON\n" + folder);
+        Actions.Children.Add(ActionButton("Back", T("Back", "Atrás"), () => Go(Page.Options)));
+        Actions.Children.Add(ActionButton("Decline", T("Decline", "Rechazar"), () => Go(Page.Declined)));
+        Actions.Children.Add(ActionButton("Approve", T("Approve & start", "Aprobar e iniciar"), Approve, true));
+    }
+
+    private string PhaseLabel(string key) => key switch
+    {
+        "Preparing" => T("Preparing the session", "Preparando la sesión"),
+        "Collecting" => T("Processing assessment data", "Procesando datos de evaluación"),
+        "Protecting" => T("Encrypting results", "Cifrando resultados"),
+        "Verifying" => T("Verifying results", "Verificando resultados"),
+        "Cancelling" => T("Stopping and checking cleanup", "Deteniendo y comprobando la limpieza"),
+        _ => T("Assessment in progress", "Evaluación en curso")
+    };
+
+    private void UpdateProgress()
+    {
+        if (FindName("Activity") is not TextBlock activity) return;
+        activity.Text = PhaseLabel(page == Page.Cancelling ? "Cancelling" : phase);
+        ((TextBlock)FindName("Elapsed")).Text = T("Elapsed ", "Tiempo ") + duration.Elapsed.ToString(@"hh\:mm\:ss");
+        var progress = (ProgressBar)FindName("Progress");
+        progress.IsIndeterminate = percent < 0 || page == Page.Cancelling;
+        progress.Value = Math.Clamp(percent, 0, 100);
+        ((TextBlock)FindName("Log")).Text = string.Join(Environment.NewLine, phases.ConvertAll(PhaseLabel));
+    }
+
+    private void Running()
+    {
+        bool stopping = page == Page.Cancelling;
+        bool confirm = page == Page.ConfirmCancel;
+        TitleAndLead(stopping ? T("Stopping assessment", "Deteniendo la evaluación")
+            : confirm ? T("Stop the assessment?", "¿Detener la evaluación?")
+            : engine.IsDemo ? T("Running the example", "Ejecutando el ejemplo") : T("Checking your PC", "Evaluando el equipo"),
+            stopping ? T("Please wait for the final status.", "Espera al resultado final.")
+            : confirm ? T("Work continues until you confirm. The final status will show what was saved.",
+                "El proceso continúa hasta que confirmes. El resultado final indicará qué se guardó.")
+            : T("Keep this window open until your results are ready.", "Mantén la ventana abierta hasta que se guarden los resultados."));
+        var status = Identify(Label("", 16, Ink, true), "Activity", T("Current activity", "Actividad actual"));
+        var elapsed = Identify(Label("", 14, Muted), "Elapsed", T("Elapsed time", "Tiempo transcurrido"));
+        DockPanel.SetDock(elapsed, Dock.Right);
+        var bar = Identify(new ProgressBar { Height = 8, Margin = new Thickness(0, 16, 0, 14), Foreground = Accent, BorderThickness = new Thickness(0) },
+            "Progress", T("Progress", "Progreso"));
+        var log = Identify(Label("", 14, Muted), "Log", T("Activity", "Actividad"));
+        log.Margin = new Thickness(22, 9, 0, 0);
+        PageContent.Children.Add(Frame(new StackPanel { Children =
+        {
+            new DockPanel { Children = { elapsed, status } }, bar,
+            new Expander { Header = T("Activity log", "Registro de actividad"), Content = log }
+        } }, padding: 18));
+        UpdateProgress();
+        if (confirm)
+        {
+            Actions.Children.Add(ActionButton("KeepRunning", T("Keep running", "Continuar"), () => Go(Page.Running), true));
+            Actions.Children.Add(ActionButton("ConfirmCancel", T("Stop assessment", "Detener evaluación"), RequestCancel));
+        }
+        else if (!stopping)
+            Actions.Children.Add(ActionButton("CancelRun", T("Cancel assessment", "Cancelar evaluación"), () => Go(Page.ConfirmCancel)));
+    }
+}
