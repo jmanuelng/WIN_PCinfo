@@ -8,6 +8,7 @@ $candidatePath=Join-Path $repositoryRoot 'artifacts/WIN-PCInfo.ps1'
 $requestPath=Join-Path $PSScriptRoot 'fixtures/automation-request.json'
 $preparationPath=Join-Path $PSScriptRoot 'fixtures/preparation-ready.json'
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'EffectivePolicyPrivacy.ps1')
 
 & (Join-Path $repositoryRoot 'build/Build.ps1') -OutputPath $candidatePath|Out-Null
 $cases=@(
@@ -151,7 +152,7 @@ foreach($case in $cases){
     Assert-Equal $true $validation[0].beginnerReportVerified "$($case.scenario) creates three-layer beginner guidance"
     Assert-Equal $true $validation[0].protectedPackageVerified "$($case.scenario) reopens the protected package"
     Assert-Equal $true $validation[0].validationCleanupVerified "$($case.scenario) proves validation residue absent"
-    if($result.StandardOutput -match '(?i)6ac1786c|7f7d1f60|LocalGPO|synthetic-(?:domain|user|computer)-link|local-machine|bounded-link-[0-9]+|registry:(?:[0-9a-f-]{36}|bounded-setting-[0-9]+)|S-1-5-(?:18|19|20|21-[0-9-]+|32-54[46])|RecoveryPassword|NumericalPassword|TpmPin|XtsAes(?:128|256)?|PolicyXml|RuleCollectionXml|5985|5986|DisableDualScan|NtlmMin(?:Client|Server)Sec'){
+    if(Test-EffectivePolicyPublicOutputPrivacy -StandardOutput $result.StandardOutput -Pattern $policyPrivacyPattern){
         throw "$($case.scenario) leaked Restricted policy evidence into public output."
     }
     if($result.StandardError){throw "$($case.scenario) wrote stderr: $($result.StandardError)"}

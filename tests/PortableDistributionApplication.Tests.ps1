@@ -111,6 +111,19 @@ foreach ($pair in @(
     Assert-Equal 0 $help.ExitCode "$($pair.Name) Help still works after package authentication"
 }
 
+# A complete portable inventory proves file integrity, not publisher trust.
+# Exercise the unsigned extracted copy without a preparation fixture or consent.
+$refusal = Invoke-GeneratedApplication -CandidatePath $candidateA -Arguments @('-Mode', 'Guided')
+$terminal = @($refusal.Records | Where-Object recordType -eq 'win-pcinfo.terminal')
+Assert-Equal 20 $refusal.ExitCode 'unsigned extracted copy refuses assessment'
+Assert-Equal 1 $terminal.Count 'unsigned launch has a single terminal record'
+Assert-Equal 'NotStarted' $terminal[0].outcome 'no assessment starts'
+Assert-Equal 'PREPARATION.INTEGRITY_FAILED' $terminal[0].reasonCode 'refusal comes from trust checks'
+Assert-Equal $false $terminal[0].validationFixture 'ordinary admission is under test'
+Assert-Equal $false $terminal[0].collectionStarted 'unsigned copy never starts collection'
+Assert-Equal 0 @($refusal.Records | Where-Object recordType -eq 'win-pcinfo.preparation-summary').Count `
+    'no approval is offered for an unsigned build'
+
 $mutations = @(
     @{ Class = 'application'; RelativePath = 'WIN-PCInfo.ps1' }
     @{ Class = 'schema'; RelativePath = 'schemas/assessment-record.schema.json' }
