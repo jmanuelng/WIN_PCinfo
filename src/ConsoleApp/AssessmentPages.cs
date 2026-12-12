@@ -1,4 +1,5 @@
 using System;
+using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -135,12 +136,23 @@ public partial class MainWindow
               T("Standard user DNS, TCP, TLS and HTTPS HEAD checks on port 443 for enrollment, registration and sign-in.",
                 "Pruebas de DNS, TCP, TLS y HTTPS HEAD por el puerto 443 como usuario estándar para inscripción, registro e inicio de sesión.") +
               "\nenterpriseenrollment-s.manage.microsoft.com\nenterpriseregistration.windows.net\nlogin.microsoftonline.com");
-        Detail("shield", T("Administrator access", "Acceso de administrador"), engine.IsDemo
-            ? demoDenied ? T("Simulated as declined. The report will show gaps in protected checks.",
-                "Se simula el rechazo. El informe mostrará las pruebas protegidas pendientes.")
-            : T("Simulated as granted. Windows won’t request permission.", "Se simula el permiso concedido. Windows no solicitará permisos.")
-            : T("Windows may request permission. Declining skips privileged checks. A SYSTEM check can detect the MDM provider.",
-                "Windows puede solicitar permiso. Si lo rechazas se omiten pruebas privilegiadas. Una prueba de SYSTEM puede detectar el proveedor MDM."));
+        using var identity = WindowsIdentity.GetCurrent();
+        bool elevated = !engine.IsDemo && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        if (elevated)
+        {
+            Detail("warning", T("Already running as administrator", "La aplicación ya se ejecuta como administrador"),
+                T("Windows won’t prompt again. App, resource, network and certificate inventories will be unavailable. For full user checks, start in a standard Windows session.",
+                    "Windows no volverá a pedir permiso. No se recopilarán aplicaciones, recursos, redes ni certificados. Para comprobar estos datos, inicia la aplicación en una sesión estándar de Windows."), true);
+        }
+        else
+        {
+            Detail("shield", T("Administrator access", "Acceso de administrador"), engine.IsDemo
+                ? demoDenied ? T("Simulated as declined. The report will show gaps in protected checks.",
+                    "Se simula el rechazo. El informe mostrará las pruebas protegidas pendientes.")
+                : T("Simulated as granted. Windows won’t request permission.", "Se simula el permiso concedido. Windows no solicitará permisos.")
+                : T("Windows may request permission. Declining skips privileged checks. A SYSTEM check can detect the MDM provider.",
+                    "Windows puede solicitar permiso. Si lo rechazas se omiten pruebas privilegiadas. Una prueba de SYSTEM puede detectar el proveedor MDM."));
+        }
         Detail("lock", T("Encrypted for your Windows account", "Cifrado para tu cuenta de Windows"), ReportLocale + " · HTML + JSON\n" + folder);
         Actions.Children.Add(ActionButton("Back", T("Back", "Atrás"), () => Go(Page.Options)));
         Actions.Children.Add(ActionButton("Decline", T("Decline", "Rechazar"), () => Go(Page.Declined)));

@@ -506,6 +506,14 @@ function New-ConsoleReportHtml {
             '</th><td>' + $state + '</td><td>' + $reason + '</td></tr>')
         $ordinal++
     }
+    # An unavailable user context cannot establish an empty inventory.
+    $appsUnavailable = !$panels[5].count -and $panels[5].gaps -gt 0
+    $appSummary = if ($appsUnavailable) {
+        Label 'Application inventory unavailable' 'Inventario de aplicaciones no disponible'
+    } else { (Label "Software registrations · $($registrations.Count)" "Registros de software · $($registrations.Count)") }
+    $certificateSummary = if (!$panels[8].count -and $panels[8].gaps -gt 0) {
+        Label 'Certificate inventory unavailable' 'Inventario de certificados no disponible'
+    } else { (Label "Observed certificate matches · $certs" "Coincidencias de certificados observadas · $certs") }
     function Inventory {
         $columns = @(
             (Label 'Application' 'Aplicación')
@@ -529,7 +537,7 @@ function New-ConsoleReportHtml {
             '<tr>' + ($cells -join '') + '</tr>'
         }
         @"
-<div class="row inventory"><h3>$(Label 'Software registrations' 'Registros de software') · $($registrations.Count)</h3>
+<div class="row inventory"><h3>$appSummary</h3>
 <div id="filters" class="controls" hidden>
 <select id="scopeFilter" aria-label="$($columns[3])"><option value="">$(Label 'All scopes' 'Todos los ámbitos')</option></select>
 <select id="techFilter" aria-label="$($columns[4])"><option value="">$(Label 'All technologies' 'Todas las tecnologías')</option></select>
@@ -567,7 +575,18 @@ function New-ConsoleReportHtml {
             ' · ' + $panel.gaps + '</a><a href="#advice' + $Index + '">' + (Label 'Interpretation and next steps' 'Interpretación y próximos pasos') + '</a></div>'
         $jump
         if ($Index -eq 5) {
-            (Inventory) + $checks + $values
+            if ($appsUnavailable) {
+                # Keep the reviewed script's table targets but hide empty filters.
+                $hint = if (@($Record.coverage | Where-Object {
+                    $_.PSObject.Properties['reasonCode'] -and $_.reasonCode -eq 'SOFTWARE.ASSESSMENT_USER_CONTEXT_UNAVAILABLE'
+                }).Count) {
+                    Label 'Run from the assessed user''s standard Windows session to collect the list.' 'Para obtener la lista, usa la sesión estándar de Windows del usuario evaluado.'
+                } else {
+                    Label 'Review the incomplete checks below before drawing conclusions about installed software.' 'Revisa las comprobaciones incompletas antes de sacar conclusiones sobre el software instalado.'
+                }
+                '<p class="gap"><strong>' + $appSummary + '</strong></p><p>' + $hint + '</p><div hidden>' +
+                    (Inventory) + '</div>' + $checks + $values
+            } else { (Inventory) + $checks + $values }
         } elseif (!$panel.count) {
             $checks + $values
         } else { $values + $checks }
@@ -638,13 +657,13 @@ function New-ConsoleReportHtml {
             @('field:connectivity.http.state') 'family-connectivity'
         Row 5 $(if ($registrations.Count) {1} else {2}) `
             (Label 'Test application delivery' 'Probar la distribución de aplicaciones') `
-            (Label "Software registrations · $($registrations.Count)" "Registros de software · $($registrations.Count)") `
+            $appSummary `
             (Label 'Registrations can overlap and do not prove entitlement or reinstall success.' 'Los registros pueden solaparse y no demuestran derechos de uso ni reinstalación correcta.') `
             (Label 'Application owner' 'Responsable de aplicaciones') `
             (Label 'Confirm required apps and licenses. Verify the installer type and detection rule in Intune. Test installation, launch and updates as a standard user after Autopilot provisioning.' 'Confirmar aplicaciones y licencias. Verificar el instalador y la regla de detección en Intune. Probar la instalación, el inicio y la actualización como usuario estándar tras el aprovisionamiento con Autopilot.') `
             @('field:software.registry.display-name','field:software.msi.display-name','field:software.msix.display-name') 'family-software'
         Row 8 2 (Label 'Verify certificate delivery' 'Verificar la distribución de certificados') `
-            (Label "Observed certificate matches · $certs" "Coincidencias de certificados observadas · $certs") `
+            $certificateSummary `
             (Label 'A local certificate does not establish a VPN dependency or prove that renewal will work.' 'Un certificado local no confirma una dependencia de VPN ni garantiza la renovación.') `
             'PKI' (Label 'Identify required credentials and test fresh enrollment and renewal. Never copy private keys.' 'Identificar las credenciales necesarias y probar la inscripción y renovación. No copiar claves privadas.') `
             @('field:certificate.presence') 'family-certificate'

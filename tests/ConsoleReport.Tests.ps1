@@ -170,6 +170,19 @@ foreach ($domainState in 'Workgroup','DomainJoined') {
     Assert-Equal ($domainState -eq 'Workgroup') $joinReport.Contains('Keep the native Entra join') 'existing native join stays in place'
 }
 
+$catalog.observations = @($initial | Where-Object fieldId -notmatch '^field:(software|certificate)\.')
+$catalog.coverage += @(
+    [pscustomobject]@{scopeId='scope:software.registry.machine';state='Unavailable';reasonCode='SOFTWARE.ASSESSMENT_USER_CONTEXT_UNAVAILABLE'}
+    [pscustomobject]@{scopeId='scope:certificate.machine';state='Unavailable';reasonCode='CERTIFICATE.ASSESSMENT_USER_CONTEXT_UNAVAILABLE'}
+)
+$missing = New-ConsoleReportHtml -Record $catalog -TechnicalHtml '<body></body>' -Language en
+Assert-Equal $true $missing.Contains('Application inventory unavailable') 'missing software is distinct from observed absence'
+Assert-Equal $true $missing.Contains('standard Windows session') 'explain the missing user context'
+Assert-Equal $true $missing.Contains('Certificate inventory unavailable') 'missing certificates are unknown'
+Assert-Equal $false $panel.Contains('Application inventory unavailable') 'partial inventories keep their registrations'
+$missingEs = New-ConsoleReportHtml -Record $catalog -TechnicalHtml '<body></body>' -Language es
+Assert-Equal $true $missingEs.Contains('Inventario de aplicaciones no disponible') 'explain missing inventory in Spanish'
+
 $boundary = New-EvidenceWorkspaceValidationBoundary -ValidationRootPath (
     Join-Path ([IO.Path]::GetTempPath()) "winpcinfo-report-$([guid]::NewGuid().ToString('N'))")
 try {
