@@ -177,6 +177,8 @@ $catalog.coverage += @(
 )
 $missing = New-ConsoleReportHtml -Record $catalog -TechnicalHtml '<body></body>' -Language en
 Assert-Equal $true $missing.Contains('Application inventory unavailable') 'missing software is distinct from observed absence'
+Assert-Equal $true $missing.Contains('<a href="#area5">Application inventory unavailable</a>') 'the overview agrees with the inventory'
+Assert-Equal $false $missing.Contains('Software registrations · 0') 'no zero count for uncollected software'
 Assert-Equal $true $missing.Contains('standard Windows session') 'explain the missing user context'
 Assert-Equal $true $missing.Contains('Certificate inventory unavailable') 'missing certificates are unknown'
 Assert-Equal $false $panel.Contains('Application inventory unavailable') 'partial inventories keep their registrations'

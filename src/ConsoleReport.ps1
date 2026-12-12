@@ -701,7 +701,7 @@ $(Get-ConsoleReportStyle)
 <section id="brief" tabindex="-1">
 <div class="caption">$(Label 'Assessment report' 'Informe de evaluación') · $(Enc $outcome)</div>
 <h1>$(ShowValue (Fact 'field:device.manufacturer')) $(ShowValue (Fact 'field:device.model'))</h1><p>Windows · $(ShowValue $ed) · $(ShowValue $build) &nbsp; · &nbsp; $join</p>
-<div class="controls"><b>$(Label 'Observations' 'Observaciones') · $($Record.observations.Count)</b><span>$(Label 'Collection scopes' 'Ámbitos de recopilación') · $($Record.coverage.Count)</span><a href="#area5">$(Label 'Software registrations' 'Registros de software') · $($registrations.Count)</a></div>
+<div class="controls"><b>$(Label 'Observations' 'Observaciones') · $($Record.observations.Count)</b><span>$(Label 'Collection scopes' 'Ámbitos de recopilación') · $($Record.coverage.Count)</span><a href="#area5">$appSummary</a></div>
 <small>$network · $(Label "Incomplete scopes $gaps · Denied $denied" "Ámbitos incompletos $gaps · Denegados $denied") · <a href="#diagnostics">$(Label 'Reasons' 'Motivos')</a></small>
 <small>$(Label 'One device. Tenant assignments and cloud reporting remain unverified.' 'Un equipo. Las asignaciones del inquilino y la telemetría en la nube siguen sin verificar.')</small>
 </section>
