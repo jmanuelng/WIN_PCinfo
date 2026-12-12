@@ -4,6 +4,9 @@ param([Parameter(Mandatory)][string]$App, [string]$PreviewPath)
 # runs an assessment, opens a download, modifies trust or supplies a ready state.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if($PreviewPath){
+    [AppContext]::SetSwitch('Switch.System.Windows.Media.ShouldRenderEvenWhenNoDisplayDevicesAreAvailable',$true)
+}
 Add-Type -AssemblyName PresentationFramework
 $appRoot=(Resolve-Path -LiteralPath $App).Path
 $assembly=[Reflection.Assembly]::LoadFrom((Join-Path $appRoot 'WIN-PCInfo.dll'))
@@ -72,6 +75,9 @@ try {
         $view=$window.Content
         $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$view.ActualWidth,[int]$view.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
         $bitmap.Render($view)
+        $pixel=[byte[]]::new(4)
+        $bitmap.CopyPixels([Windows.Int32Rect]::new(10,10,1,1),$pixel,4,0)
+        if(!$pixel[3]){throw 'WPF preview did not render'}
         $png=[Windows.Media.Imaging.PngBitmapEncoder]::new()
         $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
         $stream=[IO.File]::Open($PreviewPath,'CreateNew','Write','None')
