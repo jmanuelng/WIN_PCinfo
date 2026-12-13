@@ -90,9 +90,18 @@ function Add-ControlledCertificateSources {
     # worker; no real store or alternate-admin impersonation occurs.
     $tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseInput($ModuleText,[ref]$tokens,[ref]$errors)
-    $node=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-ControlledCertificateTrustCollection'},$false)
+    $node=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-CertificateTrustCaller'},$false)
     if($null -eq $node -or @($errors).Count){throw 'Generated certificate coordinator boundary changed.'}
-    $replacement=$node.Extent.Text.Replace('[Security.Principal.WindowsIdentity]::GetCurrent()','(Get-ControlledCertificateIdentity)').Replace('[Security.Principal.WindowsPrincipal]::new($identity)','(Get-ControlledCertificatePrincipal)')
+    $replacement=$node.Extent.Text
+    foreach ($binding in @(
+        @{api='[Security.Principal.WindowsIdentity]::GetCurrent()'; fixture='(Get-ControlledCertificateIdentity)'}
+        @{api='[Security.Principal.WindowsPrincipal]::new($identity)'; fixture='(Get-ControlledCertificatePrincipal)'}
+    )) {
+        if ([regex]::Matches($replacement,[regex]::Escape($binding.api)).Count -ne 1) {
+            throw 'Controlled certificate caller must replace each identity query exactly once.'
+        }
+        $replacement=$replacement.Replace($binding.api,$binding.fixture)
+    }
     $ModuleText=$ModuleText.Replace($node.Extent.Text,$replacement)
     $source=Get-ControlledCertificateSource -Source (Get-CertificateTrustLiveSource -Policy (Get-CertificateTrustPolicy -ConvertFromJsonCommand (Get-Command ConvertFrom-Json))) -Scenario $Scenario
     # Define only the adapter functions outside the source invocation for the

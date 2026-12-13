@@ -35,7 +35,7 @@
     },
     {
       "path": "tests/CertificateSourceAdapters.ps1",
-      "sha256": "549cbd2b13bd873d5a1f95cd2daab473cb9cc3f1ce40f58004b6ca1e2efcf2f4"
+      "sha256": "ca81030ac33ad6b9ad923e9ea5952a18b9032dc322768a3fbbdc54848a66f94d"
     },
     {
       "path": "tests/ConnectivitySourceAdapters.ps1",
