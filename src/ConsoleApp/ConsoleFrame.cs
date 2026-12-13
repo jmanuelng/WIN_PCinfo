@@ -188,7 +188,7 @@ public partial class MainWindow
         else if (page == Page.Inspection)
         {
             Add(T("Folder", "Carpeta"), T("Default results folder", "Carpeta predeterminada"));
-            Add(T("Access", "Acceso"), T("Read only", "Solo lectura"));
+            Add(T("Access", "Acceso"), T("Local recovery", "Recuperación local"));
             Add(T("Assessment", "Evaluación"), T("Not started", "Sin iniciar"));
         }
         else if (existing)

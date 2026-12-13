@@ -74,7 +74,11 @@ public partial class MainWindow
               "Se revisan los datos de recuperación de la carpeta predeterminada. No se abren informes ni se inicia una evaluación."));
         if (inspection.Length == 0)
         {
-            Detail("steps", T("Checking…", "Revisando…"), T("No changes are made.", "No se realizan cambios."));
+            if (recoveryBinding == "")
+                Detail("steps", T("Checking…", "Revisando…"), T("No changes are made.", "No se realizan cambios."));
+            else
+                Detail("steps", T("Rechecking the run…", "Verificando la ejecución…"),
+                    T("Please wait while the app completes the approved step.", "Espera mientras la aplicación completa el paso autorizado."));
             return;
         }
         string message = inspection switch
@@ -89,6 +93,24 @@ public partial class MainWindow
                 "Windows aún muestra una tarea con el nombre registrado."),
             "TASK_PROOF_MISSING" => T("The task was not found. The record does not confirm its worker stopped.",
                 "No se encontró la tarea. El registro no confirma que su proceso se haya detenido."),
+            "RESTART_REQUIRED" => T("A private checkpoint is saved. Windows restart has not yet been verified.",
+                "Se guardó un registro privado. Aún no se ha verificado el reinicio de Windows."),
+            "ADMIN_REQUIRED" => T("Windows restarted. Administrator access is needed to check SYSTEM tasks.",
+                "Windows se reinició. Se requiere acceso de administrador para revisar las tareas de SYSTEM."),
+            "READY_TO_FINISH" => T("Restart verified. The old task and its running instances are absent. The run folder is empty.",
+                "Reinicio verificado. No quedan la tarea ni instancias activas. La carpeta de ejecución está vacía."),
+            "RECOVERED" => T("Cleanup verified. No assessment was started.",
+                "Limpieza verificada. No se inició ninguna evaluación."),
+            "CHECKPOINT_INVALID" => T("The saved checkpoint could not be verified. Recovery is blocked.",
+                "No se pudo verificar el registro guardado. La recuperación está bloqueada."),
+            "RECOVERY_UNVERIFIED" => T("The app could not confirm that cleanup finished.",
+                "La aplicación no pudo confirmar que la limpieza se completara."),
+            "WORKSPACE_UNVERIFIED" => T("The run folder could not be verified as empty and owned by this run.",
+                "No se pudo confirmar que la carpeta esté vacía y pertenezca a esta ejecución."),
+            "TASK_INSTANCE_PRESENT" => T("Windows still lists a running instance of this task.",
+                "Windows aún muestra una instancia activa de esta tarea."),
+            "REVIEW_CHANGED" => T("The run or its recovery status changed. Check again before continuing.",
+                "La ejecución o su estado cambió. Vuelve a revisar antes de continuar."),
             "TASK_QUERY_UNVERIFIED" => T("Windows could not confirm the status of the recorded task.",
                 "Windows no pudo confirmar el estado de la tarea registrada."),
             "CHECK_UNAVAILABLE" or "JOURNAL_INVALID" or "ACCESS_UNVERIFIED" or "OWNER_UNVERIFIED" or "JOURNAL_INCOMPLETE" =>
@@ -96,13 +118,48 @@ public partial class MainWindow
             _ => T("A recovery record remains. Cleanup is unconfirmed.",
                 "Queda un registro de recuperación. La limpieza no está confirmada.")
         };
-        Detail("warning", T("What we found", "Resultado"), message, true);
+        bool done = inspection == "RECOVERED";
+        Detail(done ? "shield" : "warning", T("What we found", "Resultado"), message, !done);
         Detail("shield", T("Reference for support", "Referencia de soporte"), "CHECK." + inspection);
-        Detail("steps", T("Next step", "Siguiente paso"),
-            T("If a run stopped, share only the reference with support before trying again. Keep the results private and unchanged.",
-              "Si una ejecución se detuvo, comparte solo la referencia con soporte antes de reintentar. Mantén los resultados privados y sin cambios."));
-        Actions.Children.Add(ActionButton("InspectionBack", T("Back", "Atrás"), () => Go(Page.Welcome)));
-        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, true));
+        string next = inspection switch
+        {
+            "TASK_PROOF_MISSING" when recoveryBinding != "" => T(
+                "Save a private checkpoint before restarting Windows. This keeps an encrypted copy of the recovery record. The app will not restart your PC.",
+                "Guarda un registro privado antes de reiniciar Windows. Se conservará una copia cifrada del registro de recuperación. La aplicación no reiniciará el equipo."),
+            "RESTART_REQUIRED" => T(
+                "Save your work and choose Restart in Windows. Soon after signing back in, run this app as administrator with the same account and check the previous run. If you already restarted, refresh the checkpoint first and restart again.",
+                "Guarda tu trabajo y elige Reiniciar en Windows. Al volver, abre esta aplicación como administrador con la misma cuenta y revisa la ejecución anterior. Si ya reiniciaste, actualiza primero el registro y vuelve a reiniciar."),
+            "ADMIN_REQUIRED" => T("Close the app. Right-click WIN-PCInfo.exe, choose Run as administrator with this same account and check the previous run again. If that requires a different account, contact IT.",
+                "Cierra la aplicación. Haz clic derecho en WIN-PCInfo.exe, elige Ejecutar como administrador con la misma cuenta y vuelve a revisar. Si se requiere otra cuenta, consulta a TI."),
+            "READY_TO_FINISH" => T("Finish cleanup removes only this run’s empty working folder and active recovery record. The encrypted checkpoint is retained.",
+                "Finalizar la limpieza elimina solo la carpeta de trabajo vacía y el registro activo de esta ejecución. Se conserva la copia cifrada."),
+            "RECOVERED" => T("Close this window. Open the app normally to review a new Local Only assessment.",
+                "Cierra la ventana. Abre la aplicación normalmente para revisar una nueva evaluación Solo local."),
+            _ => T("If a run stopped, share only the reference with support before trying again. Keep the results private and unchanged.",
+                "Si una ejecución se detuvo, comparte solo la referencia con soporte antes de reintentar. Mantén los resultados privados y sin cambios.")
+        };
+        Detail("steps", T("Next step", "Siguiente paso"), next);
+        if (recoveryBinding != "" && inspection is "TASK_PROOF_MISSING" or "RESTART_REQUIRED" or "READY_TO_FINISH")
+        {
+            bool finish = inspection == "READY_TO_FINISH";
+            var label = finish ? T("Finish cleanup", "Finalizar limpieza") :
+                inspection == "RESTART_REQUIRED" ? T("Refresh checkpoint", "Actualizar registro") :
+                T("Save checkpoint", "Guardar registro");
+            Actions.Children.Add(ActionButton("RecoveryAction", label, () =>
+            {
+                string confirm = finish ? T("Remove the verified empty work folder and retire its recovery record? No report, task or process will be removed.",
+                    "¿Eliminar la carpeta de trabajo vacía verificada y retirar su registro? No se eliminarán informes, tareas ni procesos.") :
+                    T("Save an encrypted recovery checkpoint on this PC? You decide when to restart Windows.",
+                    "¿Guardar un registro de recuperación cifrado en este equipo? Tú decides cuándo reiniciar Windows.");
+                if (MessageBox.Show(this, confirm, label, MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                inspection = "";
+                Go(Page.Inspection);
+                engine.Recover(finish, recoveryBinding);
+            }, true));
+        }
+        if (!done) Actions.Children.Add(ActionButton("InspectionBack", T("Back", "Atrás"), () => Go(Page.Welcome)));
+        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, recoveryBinding == ""));
     }
 
     private void Failure()

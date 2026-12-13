@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace WinPCInfo;
 
-public sealed record EngineUpdate(string Kind, string Message = "", int Percent = -1, string Package = "", bool Gaps = false);
+public sealed record EngineUpdate(string Kind, string Message = "", int Percent = -1, string Package = "", bool Gaps = false, string Binding = "");
 
 public sealed class ConsoleEngine
 {
@@ -40,7 +40,9 @@ public sealed class ConsoleEngine
 
     public void Start(bool localOnly, string language, string folder, bool demoDenied) => Begin(null, localOnly, language, folder, demoDenied);
     public void Open(string package) => Begin(package, true, "en", Path.GetDirectoryName(package) ?? "");
-    internal void Inspect() => Begin(null, true, "en", DefaultFolder, inspect: true);
+    internal void Inspect() => Begin(null, true, "en", DefaultFolder, inspection: "Inspect");
+    internal void Recover(bool finish, string binding) => Begin(null, true, "en", DefaultFolder,
+        inspection: finish ? "FinishRecovery" : "PrepareRestart", binding: binding);
     public void Cancel()
     {
         if (!busy || opening || inspecting || cancel) return;
@@ -72,19 +74,20 @@ public sealed class ConsoleEngine
         }
     }
 
-    private async void Begin(string? package, bool local, string language, string folder, bool demoDenied = false, bool inspect = false)
+    private async void Begin(string? package, bool local, string language, string folder, bool demoDenied = false,
+        string inspection = "", string binding = "")
     {
         if (busy) return;
         busy = true;
         opening = package != null;
-        inspecting = inspect;
+        inspecting = inspection.Length > 0;
         stopping = cancel = closing = false;
         var result = new EngineUpdate("Failed", opening ? "Open" : "Engine");
         try
         {
             if (Blocker != "") result = new("Failed", Blocker);
-            else if (!inspect && !CheckFolder(folder, package)) result = new("Failed", opening ? "Open" : "Folder");
-            else result = await ExecuteAsync(package, local, language, folder, demoDenied);
+            else if (!inspecting && !CheckFolder(folder, package)) result = new("Failed", opening ? "Open" : "Folder");
+            else result = await ExecuteAsync(package, local, language, folder, demoDenied, inspection, binding);
         }
         catch (Exception)
         {
@@ -111,7 +114,7 @@ public sealed class ConsoleEngine
             }
             busy = false;
         }
-        if (inspect && result.Kind == "Failed" && (result.Message == "Engine" ||
+        if (inspecting && result.Kind == "Failed" && (result.Message == "Engine" ||
             result.Message.StartsWith("Cleanup ", StringComparison.Ordinal)))
             result = new("Inspected", "CHECK_UNAVAILABLE");
         if (stopping && result.Kind != "Failed") result = new("Stopped");
@@ -135,7 +138,8 @@ public sealed class ConsoleEngine
         catch (Exception) { return false; }
     }
 
-    private async Task<EngineUpdate> ExecuteAsync(string? package, bool local, string language, string folder, bool demoDenied)
+    private async Task<EngineUpdate> ExecuteAsync(string? package, bool local, string language, string folder, bool demoDenied,
+        string inspection, string binding)
     {
         using var files = new EngineFiles();
         var reason = await Task.Run(files.Verify);
@@ -159,7 +163,7 @@ public sealed class ConsoleEngine
         start.Environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(files.Runtime)!, "Modules");
         foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", files.Bridge,
             "-Application", files.Application, "-ApplicationSha256", files.ApplicationHash,
-            "-Action", inspecting ? "Inspect" : opening ? "Open" : "Run" }) start.ArgumentList.Add(arg);
+            "-Action", inspecting ? inspection : opening ? "Open" : "Run" }) start.ArgumentList.Add(arg);
         if (IsDemo)
         {
             start.ArgumentList.Add("-Demo");
@@ -175,7 +179,11 @@ public sealed class ConsoleEngine
 
         process = Process.Start(start) ?? throw new InvalidOperationException();
         var errorTask = process.StandardError.ReadToEndAsync();
-        if (inspecting) process.StandardInput.Close();
+        if (inspecting)
+        {
+            if (inspection != "Inspect") Send(binding);
+            process.StandardInput.Close();
+        }
         else if (!opening) Send("Approve");
         EngineUpdate? terminal = null;
         bool presented = false, viewFailure = false;
@@ -187,6 +195,7 @@ public sealed class ConsoleEngine
             if (inspecting && item.Kind != "Failed")
             {
                 if (item.Kind != "Inspected" || item.Package != "" ||
+                    (item.Binding != "" && !System.Text.RegularExpressions.Regex.IsMatch(item.Binding, @"\A[A-F0-9]{64}\z")) ||
                     !System.Text.RegularExpressions.Regex.IsMatch(item.Message, @"\A[A-Z_]{2,48}\z"))
                     throw new InvalidDataException();
                 terminal = item;

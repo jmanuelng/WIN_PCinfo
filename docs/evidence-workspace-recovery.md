@@ -69,9 +69,18 @@ Recovery never resumes collection, adopts an unknown directory, recursively dele
 
 `RECOVERY.JOURNAL_WRITE_INTERRUPTED` means the fixed atomic-update sibling survived a crash. Recovery leaves both protected journal files and all evidence untouched because it cannot guess which record is authoritative. Inspect and resolve that local journal state deliberately, then retry. The outcome is `CleanupIncomplete`, exit code `60`.
 
+## Private Console recovery after a missing SYSTEM task proof
+
+**Check previous run** reads the default results folder without starting collection. A missing registration alone cannot prove that its worker exited. For one stale Collection journal with an unverified task and one verified empty workspace, **Save checkpoint** asks permission to retain an encrypted copy of the original journal and kernel uptime under a restricted sibling directory. No assessment files are opened. The app does not restart Windows.
+
+After saving work, choose **Restart** in Windows. Promptly sign in with the same account and use **Run as administrator** on the private executable for this check. If elevation requires another account, stop and contact support. Check the previous run again. The scheduler's running-task list is [limited by the caller's security context](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskservice-getrunningtasks). A strictly lower [64-bit kernel uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) than the saved observation establishes a new boot without relying on wall time. If the new uptime already exceeds the checkpoint, use **Refresh checkpoint** before another restart.
+
+**Finish cleanup** requires separate confirmation. Under the active-run lock it rechecks the initiating account, journal identity and digest, machine and user protection, restart, administrator access, scheduler registration and instance absence, and ownership of the empty workspace. It never stops processes, removes tasks or deletes reports. The normal recovery engine retires the empty workspace and active journal, retaining the encrypted checkpoint for private troubleshooting. Only after `CHECK.RECOVERED`, close the elevated app and open it normally for a separate assessment. Other ambiguous cases stay blocked.
+
 ## Reproduce the public-safe checks
 
 ```powershell
+pwsh -NoLogo -NoProfile -File ./tests/SystemTaskRecovery.Tests.ps1
 pwsh -NoLogo -NoProfile -File ./tests/EvidenceWorkspacePolicy.Tests.ps1
 pwsh -NoLogo -NoProfile -File ./tests/EvidenceWorkspace.Tests.ps1
 pwsh -NoLogo -NoProfile -File ./tests/EvidenceWorkspaceRecovery.Tests.ps1

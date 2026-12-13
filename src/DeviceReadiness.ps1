@@ -2886,6 +2886,8 @@ function Invoke-DeviceReadinessSlice {
                 if ($null -ne $consoleTransport) {
                     $consoleTransport.Value.State.ConsoleCleanupReason = if (-not $systemResult.cleanup.workerTreeAbsent) {
                         'SYSTEM.WORKER_UNVERIFIED'
+                    } elseif (-not $systemResult.cleanup.taskAbsent -and $consoleTransport.Value.State.ContainsKey('ConsoleTaskStop')) {
+                        $consoleTransport.Value.State.ConsoleTaskStop
                     } elseif (-not $systemResult.cleanup.taskAbsent) {
                         'SYSTEM.TASK_UNVERIFIED'
                     } elseif (-not $systemResult.cleanup.pipeAbsent) {

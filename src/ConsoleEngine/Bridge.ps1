@@ -2,7 +2,7 @@
 # engine files open and sends consent only for the options it displayed.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [ValidateSet('Run','Open','Inspect')] [string] $Action,
+    [Parameter(Mandatory)] [ValidateSet('Run','Open','Inspect','PrepareRestart','FinishRecovery')] [string] $Action,
     [Parameter(Mandatory)] [string] $Application,
     [Parameter(Mandatory)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $ApplicationSha256,
     [string] $Folder,
@@ -22,10 +22,11 @@ $failure = 'Integrity'
 
 function Write-ConsoleEvent {
     param([string] $Kind, [string] $Message = '', [int] $Percent = -1,
-          [string] $File = '', [bool] $Gaps = $false)
+          [string] $File = '', [bool] $Gaps = $false, [string] $Binding = '')
     $eventData = [ordered]@{
         kind=$Kind; message=$Message; percent=$Percent; package=$File; gaps=$Gaps
     }
+    if ($Binding) { $eventData.binding = $Binding }
     [Console]::Out.WriteLine((Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject $eventData -Compress))
     [Console]::Out.Flush()
 }
@@ -49,7 +50,7 @@ function Assert-LocalItem([string] $Path, [switch] $Directory) {
     $full
 }
 
-function Get-ConsoleRecoveryStatus([string] $Destination) {
+function Get-ConsoleRecoveryStatus([string] $Destination, [ref] $Candidate) {
     # Observation only. Never follow workspace or package paths from a journal,
     # call recovery, enumerate unrelated tasks, or return user-controlled text.
     try {
@@ -77,6 +78,13 @@ function Get-ConsoleRecoveryStatus([string] $Destination) {
             if ($pin.Length -gt $policy.maximumUtf8Bytes) { return 'JOURNAL_INVALID' }
             try { $journal = Read-RunRecoveryJournal -LiteralPath $path }
             catch { return 'JOURNAL_INVALID' }
+            if ($null -ne $Candidate) {
+                $bytes = [IO.File]::ReadAllBytes($path)
+                $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+                $id = Get-EvidenceWorkspaceFileSystemIdentity $path
+                $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+                    [Text.Encoding]::UTF8.GetBytes("Restart-v1|$root|$id|$digest")))
+            }
         } finally { $pin.Dispose() }
         if ($journal.owner.initiatingUserSid -cne $sid -or
             [IO.Path]::GetFileName($directory) -cne ('WINPCInfo-Recovery-v1-' + $journal.runId)) {
@@ -103,7 +111,13 @@ function Get-ConsoleRecoveryStatus([string] $Destination) {
             catch {
                 if (-not (Test-SystemTaskNotFound -Exception $_.Exception)) { return 'TASK_QUERY_UNVERIFIED' }
             }
-            if (-not $task.absenceVerified) { return 'TASK_PROOF_MISSING' }
+            if (-not $task.absenceVerified) {
+                if ($null -ne $Candidate) {
+                    $Candidate.Value = @{Root=$root; Path=$path; Sid=$sid; Record=$journal
+                        Bytes=$bytes; Digest=$digest; Hash=$hash; Binding=$hash}
+                }
+                return 'TASK_PROOF_MISSING'
+            }
         }
         switch -CaseSensitive ($journal.cleanup.lastReasonCode) {
             'RECOVERY.OWNERSHIP_UNVERIFIED' { return 'OWNERSHIP_UNVERIFIED' }
@@ -122,6 +136,148 @@ function Get-ConsoleRecoveryStatus([string] $Destination) {
     catch { return 'CHECK_UNAVAILABLE' }
 }
 
+function Get-RecoveryUptime {
+    Initialize-EvidenceWorkspaceNative
+    [long][WinPCInfo.EvidenceWorkspaceNative]::GetTickCount64()
+}
+
+function Test-RecoveryAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        [Security.Principal.WindowsPrincipal]::new($identity).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+    } finally { $identity.Dispose() }
+}
+
+function Get-ConsoleRestartState($Candidate) {
+    # Only the specific pre-packaging stop with one empty workspace qualifies.
+    # Derive every path from the fixed root and validated run ID.
+    $record = $Candidate.Record
+    if ($record.phase -cne 'Collection' -or @($record.artifacts).Count -ne 1 -or
+        $record.artifacts[0].kind -cne 'Workspace' -or $record.artifacts[0].cleanupAction -cne 'RemoveWhenEmpty' -or
+        $record.artifacts[0].finalized) { return 'WORKSPACE_UNVERIFIED' }
+    $workspace = [IO.Path]::Combine($Candidate.Root, (Get-EvidenceWorkspacePolicy).workspace.directoryNamePrefix + $record.runId)
+    if ($workspace -ine $record.artifacts[0].path -or
+        (Assert-LocalItem $workspace -Directory) -ine $workspace -or
+        (Get-EvidenceWorkspaceFileSystemIdentity $workspace) -cne $record.artifacts[0].fileSystemIdentity -or
+        -not (Test-EvidenceAccessBoundary $workspace $Candidate.Sid) -or
+        [IO.Directory]::EnumerateFileSystemEntries($workspace).GetEnumerator().MoveNext()) {
+        return 'WORKSPACE_UNVERIFIED'
+    }
+    $archive = [IO.Path]::Combine($Candidate.Root, 'WINPCInfo-Restart-v1-' + $record.runId)
+    $Candidate.Archive = $archive
+    $Candidate.File = [IO.Path]::Combine($archive, 'restart.bin')
+    try { $null = Assert-LocalItem $archive -Directory }
+    catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { return 'TASK_PROOF_MISSING' }
+    if (-not (Test-EvidenceAccessBoundary $archive $Candidate.Sid) -or
+        @([IO.Directory]::EnumerateFileSystemEntries($archive) | Select-Object -First 2).Count -ne 1) {
+        return 'CHECKPOINT_INVALID'
+    }
+    try {
+        $path = Assert-LocalItem $Candidate.File
+        $pin = [IO.File]::Open($path,'Open','Read','Read')
+        try {
+            if ($pin.Length -gt 8192 + (Get-EvidenceWorkspacePolicy).journal.maximumUtf8Bytes) { return 'CHECKPOINT_INVALID' }
+            $data = [IO.File]::ReadAllBytes($path)
+        } finally { $pin.Dispose() }
+        $entropy = [Convert]::FromHexString($Candidate.Hash)
+        $inner = [Security.Cryptography.ProtectedData]::Unprotect($data,$entropy,'LocalMachine')
+        $saved = [Security.Cryptography.ProtectedData]::Unprotect($inner,$entropy,'CurrentUser')
+        if ($saved.Length -ne $Candidate.Bytes.Length + 8 -or
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$saved[8..($saved.Length-1)])) -cne $Candidate.Digest) {
+            return 'CHECKPOINT_INVALID'
+        }
+        $before = [BitConverter]::ToInt64($saved,0)
+        if ($before -le 0) { return 'CHECKPOINT_INVALID' }
+        $Candidate.Binding = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data))
+    } catch { return 'CHECKPOINT_INVALID' }
+
+    # A lower 64-bit kernel uptime proves a new boot since the protected
+    # observation. Elapsed wall time, logout or missing registration cannot.
+    $now = Get-RecoveryUptime
+    if ($now -le 0 -or $now -ge $before) { return 'RESTART_REQUIRED' }
+    if (-not (Test-RecoveryAdministrator)) { return 'ADMIN_REQUIRED' }
+    try {
+        if (@(Get-SystemTaskRecoveryInstances -TaskName $record.systemTasks[0].taskName).Count) {
+            return 'TASK_INSTANCE_PRESENT'
+        }
+    } catch { return 'TASK_QUERY_UNVERIFIED' }
+    'READY_TO_FINISH'
+}
+
+function Save-ConsoleRestartRecord($Candidate) {
+    $counter = Get-RecoveryUptime
+    if ($counter -le 0) { throw 'Kernel uptime unavailable.' }
+    $entropy = [Convert]::FromHexString($Candidate.Hash)
+    # Keep the exact original recovery record private after retirement.
+    $payload = [byte[]]([BitConverter]::GetBytes([long]$counter) + $Candidate.Bytes)
+    $inner = [Security.Cryptography.ProtectedData]::Protect($payload,$entropy,'CurrentUser')
+    $data = [Security.Cryptography.ProtectedData]::Protect($inner,$entropy,'LocalMachine')
+    if (-not [IO.Directory]::Exists($Candidate.Archive)) {
+        [WinPCInfo.EvidenceWorkspaceNative]::CreateRestrictedDirectory($Candidate.Archive,$Candidate.Sid)
+    }
+    $null = Assert-LocalItem $Candidate.Archive -Directory
+    if (-not (Test-EvidenceAccessBoundary $Candidate.Archive $Candidate.Sid)) { throw 'Checkpoint ownership changed.' }
+    $temp = $Candidate.File + '.new'
+    $stream = [IO.File]::Open($temp,'CreateNew','Write','None')
+    try { $stream.Write($data,0,$data.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    [IO.File]::Move($temp,$Candidate.File,($Candidate.Binding -cne $Candidate.Hash))
+}
+
+function Invoke-ConsoleRecovery([string]$Destination,
+    [ValidateSet('Inspect','PrepareRestart','FinishRecovery')] [string]$Operation, [string]$Binding = '') {
+    $reply = @{Code='CHECK_UNAVAILABLE'; Binding=''}
+    $mutex = $null
+    $owned = $false
+    try {
+        if ($Operation -ne 'Inspect') {
+            $mutex = [Threading.Mutex]::new($false,[string](Get-AssessmentRunLifecyclePolicy).activeRunLock.name)
+            try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }
+            if (-not $owned) { $reply.Code='OWNER_ACTIVE'; return $reply }
+        }
+        $candidate = $null
+        $state = Get-ConsoleRecoveryStatus $Destination ([ref]$candidate)
+        if ($null -ne $candidate) { $state = Get-ConsoleRestartState $candidate }
+        if ($Operation -eq 'Inspect') {
+            $reply.Code = $state
+            if ($state -in @('TASK_PROOF_MISSING','RESTART_REQUIRED','READY_TO_FINISH') -and $null -ne $candidate) {
+                $reply.Binding = $candidate.Binding
+            }
+            return $reply
+        }
+        if ($null -eq $candidate -or $Binding -cne $candidate.Binding -or
+            ($Operation -eq 'PrepareRestart' -and $state -notin @('TASK_PROOF_MISSING','RESTART_REQUIRED')) -or
+            ($Operation -eq 'FinishRecovery' -and $state -ne 'READY_TO_FINISH')) {
+            $reply.Code='REVIEW_CHANGED'
+            return $reply
+        }
+        if ($Operation -eq 'PrepareRestart') {
+            Save-ConsoleRestartRecord $candidate
+            $reply.Code = Get-ConsoleRestartState $candidate
+            return $reply
+        }
+        # The second read above rechecked the exact reviewed record, stale
+        # owner, reboot, elevated scheduler scope and empty workspace under
+        # the engine lock. Never stop or unregister a reappearing task.
+        if ((Get-FileHash -LiteralPath $candidate.Path -Algorithm SHA256).Hash -cne $candidate.Digest) {
+            $reply.Code='REVIEW_CHANGED'
+            return $reply
+        }
+        Set-SystemCollectionTaskAbsenceVerified -Journal $candidate.Record -JournalPath $candidate.Path `
+            -TaskName $candidate.Record.systemTasks[0].taskName
+        $outcome = Invoke-StaleRunRecovery -JournalPath $candidate.Path -ExpectedWorkspaceBase $candidate.Root -RequireEmptyRestartWorkspace
+        $reply.Code = 'RECOVERY_UNVERIFIED'
+        if ($outcome.cleanup.verified -and $outcome.reasonCode -ceq 'RECOVERY.STALE_RESIDUE_REMOVED' -and
+            (Get-ConsoleRecoveryStatus $Destination) -ceq 'NO_JOURNAL') { $reply.Code='RECOVERED' }
+    }
+    catch { $reply.Code='CHECK_UNAVAILABLE' }
+    finally {
+        if ($owned) { $mutex.ReleaseMutex() }
+        if ($null -ne $mutex) { $mutex.Dispose() }
+    }
+    $reply
+}
+
 function Get-ConsoleCleanupReference($Terminal, $State) {
     $code = [string]$Terminal.reasonCode
     if ($State.ContainsKey('ConsoleCleanupReason')) { $code = [string]$State['ConsoleCleanupReason'] }
@@ -130,6 +286,7 @@ function Get-ConsoleCleanupReference($Terminal, $State) {
         'RECOVERY.OWNER_UNVERIFIED','RECOVERY.OWNERSHIP_UNVERIFIED','RECOVERY.SYSTEM_TASK_UNVERIFIED',
         'RECOVERY.JOURNAL_INVALID','RECOVERY.JOURNAL_WRITE_INTERRUPTED','RECOVERY.JOURNAL_OWNERSHIP_UNVERIFIED',
         'RECOVERY.JOURNAL_REMOVAL_UNVERIFIED','RECOVERY.CLEANUP_FAILED','RECOVERY.FINALIZED_PACKAGE_PRESERVED',
+        'SYSTEM.BROKER_RELEASE','SYSTEM.INSTANCE_QUERY','SYSTEM.INSTANCE_PRESENT','SYSTEM.JOURNAL_OWNER','SYSTEM.JOURNAL_WRITE',
         'SYSTEM.WORKER_UNVERIFIED','SYSTEM.TASK_UNVERIFIED','SYSTEM.CHANNEL_UNVERIFIED','SYSTEM.CLEANUP_INCOMPLETE',
         'RUN.RECOVERY_CHECK','RUN.RETAIN_RESULT','RUN.JOURNAL_CREATION','GUI.WORKER_FAILED',
         'FIRMWARE.PRIVILEGE_CLEANUP_INCOMPLETE','IDENTITY.SYSTEM_CLEANUP_INCOMPLETE','IDENTITY.RULE_CLEANUP_INCOMPLETE',
@@ -395,10 +552,16 @@ try {
         }
         Invoke-ConsoleRun
     }
-    elseif ($Action -eq 'Inspect') {
+    elseif ($Action -in @('Inspect','PrepareRestart','FinishRecovery')) {
         if ($Demo -or $Folder -or $Package) { throw 'Only the private default folder is supported.' }
         $default = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'WIN-PCInfo', 'Evaluations')
-        Write-ConsoleEvent Inspected (Get-ConsoleRecoveryStatus $default)
+        $binding = ''
+        if ($Action -ne 'Inspect') {
+            $binding = $control.ReadLine()
+            if ($binding -cnotmatch '\A[A-F0-9]{64}\z') { throw 'Review required.' }
+        }
+        $reply = Invoke-ConsoleRecovery $default $Action $binding
+        Write-ConsoleEvent Inspected $reply.Code -Binding $reply.Binding
     }
     else { Open-ConsoleResult }
     exit 0

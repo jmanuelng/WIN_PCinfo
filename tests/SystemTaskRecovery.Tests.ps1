@@ -20,13 +20,15 @@ $testRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot ('.test-output/tas
 $allowedRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot '.test-output')) + [IO.Path]::DirectorySeparatorChar
 if (-not $testRoot.StartsWith($allowedRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid synthetic recovery root.' }
 $null = [IO.Directory]::CreateDirectory($testRoot)
-# Load only the read-only helpers, never the bridge entry point.
+# Load only the recovery helpers, never the bridge entry point.
 $bridgePath = Join-Path $repositoryRoot 'src/ConsoleEngine/Bridge.ps1'
 $ast = [Management.Automation.Language.Parser]::ParseFile($bridgePath,[ref]$null,[ref]$null)
 foreach ($function in $ast.FindAll({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -in @('Assert-LocalItem','Get-ConsoleRecoveryStatus','Get-ConsoleCleanupReference')
+        $node.Name -in @('Assert-LocalItem','Get-ConsoleRecoveryStatus','Get-ConsoleCleanupReference',
+            'Invoke-ConsoleRecovery','Get-ConsoleRestartState','Save-ConsoleRestartRecord',
+            'Get-RecoveryUptime','Test-RecoveryAdministrator')
 },$false)) { . ([scriptblock]::Create($function.Extent.Text)) }
 $terminal = [pscustomobject]@{ reasonCode='RUN.CLEANUP_INCOMPLETE' }
 Assert-Equal 'SYSTEM.WORKER_UNVERIFIED' (Get-ConsoleCleanupReference $terminal @{
@@ -137,6 +139,67 @@ try {
     }
     Assert-Equal $true (Invoke-StaleRunRecovery -JournalPath $alternate.Journal.journalPath).cleanup.verified 'the durably authenticated alternate administrator task remains recoverable by the initiator'
     Assert-Equal $true $script:taskDeleted 'exact alternate-administrator ownership permits cleanup'
+
+    # A prior registration can disappear without recording process exit. Only
+    # the scheduler, privilege check and boot counter are simulated below.
+    $root = [IO.Directory]::CreateDirectory((Join-Path $testRoot 'restart')).FullName
+    $space = New-EvidenceWorkspace -RequestedBasePath $root -RunId ([guid]::NewGuid())
+    $record = New-RunRecoveryJournal -Workspace $space -RecoveryBasePath $root -PlanDigest ('c'*64) -Phase Collection
+    $name = 'WINPCInfo-SystemCollection-v1-' + [guid]::NewGuid().ToString('N')
+    Register-SystemCollectionTaskOwnership -JournalPath $record.journalPath -TaskName $name -Definition $script:taskDefinition
+    Set-EvidenceWorkspaceFixtureOwnerStale -JournalPath $record.journalPath
+    $original = (Get-FileHash $record.journalPath).Hash
+    $script:taskPresent=$false
+    $script:taskDeleted=$false
+    Assert-Equal $true ((Get-RecoveryUptime) -gt 0) 'native 64-bit kernel uptime is available'
+    Assert-Equal $true ((Test-RecoveryAdministrator) -is [bool]) 'current token returns a typed administrator fact'
+    $script:counter=7200000L
+    $script:administrator=$false
+    function Get-RecoveryUptime { $script:counter }
+    function Test-RecoveryAdministrator { $script:administrator }
+    $first = Invoke-ConsoleRecovery $root Inspect
+    Assert-Equal 'TASK_PROOF_MISSING' $first.Code 'exact Windows 11 stop is reproducible'
+    Assert-Equal 64 $first.Binding.Length 'reviewed run is bound'
+    Assert-Equal 'REVIEW_CHANGED' (Invoke-ConsoleRecovery $root PrepareRestart ('0'*64)).Code 'reject another run'
+    Assert-Equal 'RESTART_REQUIRED' (Invoke-ConsoleRecovery $root PrepareRestart $first.Binding).Code 'explicit checkpoint only'
+    $script:counter+=5000
+    $sameBoot=Invoke-ConsoleRecovery $root Inspect
+    Assert-Equal 'RESTART_REQUIRED' $sameBoot.Code 'increasing uptime cannot authorize retirement'
+    Assert-Equal 'REVIEW_CHANGED' (Invoke-ConsoleRecovery $root FinishRecovery $sameBoot.Binding).Code 'no same-boot cleanup'
+    Assert-Equal 'RESTART_REQUIRED' (Invoke-ConsoleRecovery $root PrepareRestart $sameBoot.Binding).Code 'explicit refresh supported'
+    $checkpoint = Join-Path $root ('WINPCInfo-Restart-v1-' + $space.runId + '/restart.bin')
+    $goodBytes = [IO.File]::ReadAllBytes($checkpoint)
+    [IO.File]::WriteAllBytes($checkpoint,[byte[]]@(0,1,2,3))
+    Assert-Equal 'CHECKPOINT_INVALID' (Invoke-ConsoleRecovery $root Inspect).Code 'altered record blocks recovery'
+    [IO.File]::WriteAllBytes($checkpoint,$goodBytes)
+    $script:counter=90000L
+    Assert-Equal 'ADMIN_REQUIRED' (Invoke-ConsoleRecovery $root Inspect).Code 'scheduler scope must include SYSTEM'
+    $script:administrator=$true
+    function Get-SystemTaskRecoveryInstances { param($TaskName); [pscustomobject]@{Path=('\'+$TaskName)} }
+    Assert-Equal 'TASK_INSTANCE_PRESENT' (Invoke-ConsoleRecovery $root Inspect).Code 'running instance blocks recovery'
+    function Get-SystemTaskRecoveryInstances { param($TaskName); throw [UnauthorizedAccessException]::new() }
+    Assert-Equal 'TASK_QUERY_UNVERIFIED' (Invoke-ConsoleRecovery $root Inspect).Code 'failed instance query never grants cleanup'
+    function Get-SystemTaskRecoveryInstances { param($TaskName); @() }
+    $ready=Invoke-ConsoleRecovery $root Inspect
+    Assert-Equal 'READY_TO_FINISH' $ready.Code 'simulated reboot plus verified absence offers a separate choice'
+    $script:taskPresent=$true
+    $changed = Read-RunRecoveryJournal $record.journalPath
+    $changed.systemTasks[0].absenceVerified=$true
+    Assert-Equal $false (Remove-RecoverySystemCollectionTasks $changed $record.journalPath -RequireAbsent) 'final recheck cannot delete a reappearing task'
+    Assert-Equal 'REVIEW_CHANGED' (Invoke-ConsoleRecovery $root FinishRecovery $ready.Binding).Code 'reappearing task is untouched'
+    $script:taskPresent=$false
+    $item=Join-Path $space.workspacePath 'foreign.txt'
+    [IO.File]::WriteAllText($item,'fixture')
+    Assert-Equal 'REVIEW_CHANGED' (Invoke-ConsoleRecovery $root FinishRecovery $ready.Binding).Code 'unexpected file blocks retirement'
+    Assert-Equal $true ([IO.File]::Exists($item)) 'foreign object retained'
+    [IO.File]::Delete($item)
+    Assert-Equal $original (Get-FileHash $record.journalPath).Hash 'no mutation before deliberate finish'
+    Assert-Equal 'RECOVERED' (Invoke-ConsoleRecovery $root FinishRecovery $ready.Binding).Code 'exact empty workspace retired'
+    Assert-Equal $false $script:taskDeleted 'restart recovery never removes a task'
+    Assert-Equal $true ([IO.File]::Exists($checkpoint)) 'encrypted local checkpoint retains original recovery history'
+    Assert-Equal $false ([IO.Directory]::Exists($space.workspacePath)) 'empty registered workspace gone'
+    Assert-Equal $false ([IO.File]::Exists($record.journalPath)) 'journal retired last'
+    Assert-Equal 'NO_JOURNAL' (Invoke-ConsoleRecovery $root Inspect).Code 'no implicit collection or second recovery'
 }
 finally { if ([IO.Directory]::Exists($testRoot)) { Remove-Item -LiteralPath $testRoot -Recurse -Force } }
 Write-Output 'PASS: generated stale recovery preserves foreign SYSTEM tasks and verifies exact owned task absence before retiring its journal.'

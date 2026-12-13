@@ -100,7 +100,7 @@ try {
         # live worker or make a decision on behalf of an operator.
         $notify=$window.GetType().GetMethod('OnUpdate',[Reflection.BindingFlags]'NonPublic,Instance')
         foreach ($stage in 'WorkerConnect','WorkerHandshake','WorkerChecks') {
-            $fault=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment FIRMWARE.PRIVILEGE_TIMED_OUT $stage L123", -1,'',$false)
+            $fault=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment FIRMWARE.PRIVILEGE_TIMED_OUT $stage L123", -1,'',$false,'')
             $null=$notify.Invoke($window,@($fault))
             Invoke-WindowEvents
             if ($window.FindName('Approve') -or !$window.FindName('ReviewLocalOnly')) { throw 'Unsafe retry screen' }
@@ -111,7 +111,19 @@ try {
             Click-ConsoleButton Decline
             Click-ConsoleButton Restart
         }
-        if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Timeout review started work' }
+        foreach ($code in 'TASK_PROOF_MISSING','RESTART_REQUIRED','ADMIN_REQUIRED','TASK_INSTANCE_PRESENT','READY_TO_FINISH','RECOVERED') {
+            $canAct = $code -in @('TASK_PROOF_MISSING','RESTART_REQUIRED','READY_TO_FINISH')
+            $binding = if ($canAct) { 'A'*64 } else { '' }
+            $status = [WinPCInfo.EngineUpdate]::new('Inspected',$code,-1,'',$false,$binding)
+            $null = $notify.Invoke($window,@($status))
+            Invoke-WindowEvents
+            if ([bool]$window.FindName('RecoveryAction') -ne $canAct -or $window.FindName('Approve') -or
+                $window.FindName('GetStarted') -or !$window.FindName('Exit')) { throw 'Unexpected recovery choice' }
+            if ($code -ne 'RECOVERED') { Click-ConsoleButton InspectionBack }
+            elseif ($window.FindName('InspectionBack')) { throw 'Close after administrator review' }
+        }
+        if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Recovery review started work' }
+        'PASS: synthetic inspection screens separate checkpoint, restart, administrator check, cleanup and close.'
         'PASS: timeout recovery requires a fresh Local Only review and approval.'
         return
     }

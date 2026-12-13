@@ -197,6 +197,9 @@ namespace WinPCInfo
             }
         }
 
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        public static extern ulong GetTickCount64();
+
         public static string GetFileSystemIdentity(string path)
         {
             const uint FILE_SHARE_READ = 1;
@@ -642,6 +645,7 @@ function Set-RunRecoveryIncomplete {
 function Invoke-StaleRunRecovery {
     param([Parameter(Mandatory)] [string] $JournalPath,
         [Parameter(DontShow)] [switch] $CurrentRunCleanup,
+        [Parameter(DontShow)] [switch] $RequireEmptyRestartWorkspace,
         [Parameter()] [string] $ExpectedWorkspaceBase = '')
 
     $journalFullPath = [System.IO.Path]::GetFullPath($JournalPath)
@@ -667,6 +671,16 @@ function Invoke-StaleRunRecovery {
     catch {
         return New-StaleRunRecoveryResult -Outcome 'CleanupIncomplete' `
             -ReasonCode 'RECOVERY.JOURNAL_INVALID' -CleanupVerified $false -CleanupAttempts 0
+    }
+    if ($RequireEmptyRestartWorkspace) {
+        # Narrow the normal recovery path. Never accept payloads, a changed
+        # workspace or a new registration during explicit restart recovery.
+        if ($CurrentRunCleanup -or -not $ExpectedWorkspaceBase -or
+            @($journal.artifacts).Count -ne 1 -or $journal.artifacts[0].kind -cne 'Workspace' -or
+            $journal.artifacts[0].cleanupAction -cne 'RemoveWhenEmpty' -or
+            @($journal.systemTasks).Count -ne 1 -or -not $journal.systemTasks[0].absenceVerified) {
+            throw 'Unexpected restart recovery scope.'
+        }
     }
     $expectedJournalDirectory = 'WINPCInfo-Recovery-v1-' + [string] $journal.runId
     if (-not $fixedJournalName -or $currentSid -ne [string] $journal.owner.initiatingUserSid -or
@@ -764,8 +778,12 @@ function Invoke-StaleRunRecovery {
             -ReasonCode 'RECOVERY.OWNERSHIP_UNVERIFIED' -CleanupVerified $false -CleanupAttempts 0
     }
 
+    if ($RequireEmptyRestartWorkspace -and
+        [IO.Directory]::EnumerateFileSystemEntries($workspace.path).GetEnumerator().MoveNext()) {
+        throw 'Workspace changed during review.'
+    }
     if ($journal.PSObject.Properties['systemTasks'] -and @($journal.systemTasks).Count -gt 0 -and
-        -not (Remove-RecoverySystemCollectionTasks -Journal $journal -JournalPath $journalFullPath)) {
+        -not (Remove-RecoverySystemCollectionTasks -Journal $journal -JournalPath $journalFullPath -RequireAbsent:$RequireEmptyRestartWorkspace)) {
         Set-RunRecoveryIncomplete -Journal $journal -JournalPath $journalFullPath -Attempts 1 -ReasonCode RECOVERY.SYSTEM_TASK_UNVERIFIED
         return New-StaleRunRecoveryResult -Outcome CleanupIncomplete -ReasonCode RECOVERY.SYSTEM_TASK_UNVERIFIED `
             -CleanupVerified $false -CleanupAttempts 1
@@ -803,6 +821,7 @@ function Invoke-StaleRunRecovery {
         # no-reparse checks as temporary collection evidence.
         foreach ($directoryName in @([string] $policy.temporaryEvidence.directoryName,
             [string](Get-OwnedEvidenceArtifactDefinition -Kind EvidenceViewingArtifact).directoryName)) {
+        if ($RequireEmptyRestartWorkspace) { break }
         $temporaryDirectory = Join-Path ([string] $workspace.path) $directoryName
         try {
             if ([System.IO.Directory]::Exists($temporaryDirectory)) {

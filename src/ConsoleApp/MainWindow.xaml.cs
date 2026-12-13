@@ -28,7 +28,7 @@ public partial class MainWindow : Window
     private readonly Border session = new();
     private readonly List<string> phases = new();
     private Page page;
-    private string inspection = "";
+    private string inspection = "", recoveryBinding = "";
     private bool spanish = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "es";
     private bool reportSpanish;
     private bool localOnly;
@@ -266,6 +266,7 @@ public partial class MainWindow : Window
         {
             case "Inspected":
                 inspection = update.Message;
+                recoveryBinding = update.Binding;
                 Go(Page.Inspection);
                 break;
             case "Completed":

@@ -64,7 +64,7 @@ public partial class MainWindow
         if (!engine.IsDemo)
             Actions.Children.Add(ActionButton("CheckPrevious", T("Check previous run", "Revisar ejecución anterior"), () =>
             {
-                inspection = "";
+                inspection = recoveryBinding = "";
                 Go(Page.Inspection);
                 engine.Inspect();
             }));

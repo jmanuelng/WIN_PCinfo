@@ -1608,7 +1608,9 @@ function Get-SystemTaskRecoveryInstances {
     if ($instances.Count -gt 4096) { throw 'Task observation exceeds its recovery bound.' }
     for ($index=1; $index -le $instances.Count; $index++) {
         $instance = $instances.Item($index)
-        if ([string]$instance.Path -ceq ('\' + $TaskName)) { $instance }
+        $instancePath = [string]$instance.Path
+        if ([string]::IsNullOrWhiteSpace($instancePath)) { throw 'Task identity unavailable.' }
+        if ([string]::Equals($instancePath, ('\' + $TaskName), [StringComparison]::OrdinalIgnoreCase)) { $instance }
     }
 }
 
@@ -1637,7 +1639,8 @@ function Test-SystemTaskRecoveryAccess {
 }
 
 function Remove-RecoverySystemCollectionTasks {
-    param([Parameter(Mandatory)] $Journal, [Parameter(Mandatory)] [string] $JournalPath)
+    param([Parameter(Mandatory)] $Journal, [Parameter(Mandatory)] [string] $JournalPath,
+        [switch] $RequireAbsent)
     $processes = [Collections.Generic.List[Diagnostics.Process]]::new()
     try {
         $folder = Get-SystemTaskRecoveryFolder
@@ -1653,6 +1656,9 @@ function Remove-RecoverySystemCollectionTasks {
                     @(Get-SystemTaskRecoveryInstances -TaskName $registration.taskName).Count -ne 0) { return $false }
                 continue
             }
+            # Restart recovery observes only. Even a matching registration
+            # that reappears after review blocks it without Stop/DeleteTask.
+            if ($RequireAbsent) { return $false }
             $activationSid=if ($registration.PSObject.Properties['activationSid']) { [string]$registration.activationSid } else { '' }
             if ((Get-SystemCollectionTaskOwnershipDigest -Definition $task.Definition) -cne $registration.definitionSha256 -or
                 -not (Test-SystemTaskRecoveryAccess -Task $task -InitiatingSid $Journal.owner.initiatingUserSid -ActivationSid $activationSid)) { return $false }
@@ -2304,8 +2310,10 @@ function Invoke-SystemCollectionPlan {
         $taskCleanup = Remove-SystemCollectionTransientTask -Activation $taskActivation `
             -TaskName $taskName `
             -MaximumMilliseconds ([int] $policy.deadlines.cleanupMaximumMilliseconds)
+        $taskStage = 'SYSTEM.TASK_UNVERIFIED'
         $taskAbsent = [bool] $taskCleanup.Absent -and -not $activationCleanupUnverified
         if ($brokerActivationStarted) {
+            $taskStage = 'SYSTEM.BROKER_RELEASE'
             $brokerCleanup=[Threading.CancellationTokenSource]::new(3500)
             try {
                 if ($brokerAlreadyReleased) { $taskAbsent=$brokerReleaseVerified }
@@ -2328,12 +2336,22 @@ function Invoke-SystemCollectionPlan {
         if ($taskAbsent -and $workerTreeAbsent -and ($null -ne $taskActivation -or $brokerIntentRecorded) -and
             $null -ne $journalVariable -and $journalVariable.Value) {
             try {
-                if (@(Get-SystemTaskRecoveryInstances -TaskName $taskName).Count -ne 0) { throw 'An owned task instance remains.' }
+                $taskStage = 'SYSTEM.INSTANCE_QUERY'
+                if (@(Get-SystemTaskRecoveryInstances -TaskName $taskName).Count -ne 0) {
+                    $taskStage = 'SYSTEM.INSTANCE_PRESENT'
+                    throw 'An owned task instance remains.'
+                }
+                $taskStage = 'SYSTEM.JOURNAL_OWNER'
                 $journal = Read-RunRecoveryJournal -LiteralPath $journalVariable.Value
                 if (-not (Test-RunRecoveryJournalCurrentOwner -Journal $journal)) { throw 'The current journal owner changed.' }
+                $taskStage = 'SYSTEM.JOURNAL_WRITE'
                 Set-SystemCollectionTaskAbsenceVerified -Journal $journal -JournalPath $journalVariable.Value -TaskName $taskName
             }
             catch { $taskAbsent = $false }
+        }
+        if (-not $taskAbsent) {
+            $desk = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
+            if ($null -ne $desk) { $desk.Value.State.ConsoleTaskStop = $taskStage }
         }
         $cleanupRetries = [int] $taskCleanup.Retries
         if ($scenario.injectCleanupFailure -and $validationFixture) {
