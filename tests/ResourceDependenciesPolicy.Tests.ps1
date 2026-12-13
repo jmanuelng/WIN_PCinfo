@@ -22,7 +22,7 @@ Assert-Equal 'observe-user-dependencies' $policy.collector.operationId 'the Prep
 Assert-Equal 'StandardUser' $policy.collector.executionContext 'the collector is bound to the Assessment User process context'
 Assert-Equal 'OfflineOnly' $policy.collector.networkBehavior 'the collector cannot make a network request'
 Assert-Equal 1 $policy.collector.maximumAttempts 'collection has one bounded attempt'
-Assert-Equal 5000 $policy.collector.deadlineMilliseconds 'collection has a finite five-second deadline'
+Assert-Equal 300000 $policy.collector.deadlineMilliseconds 'collection has a five-minute inactivity limit'
 Assert-Equal 8 $policy.collector.maximumPeripherals 'common peripheral evidence is bounded before collection'
 Assert-Equal $false $policy.collector.mayPrompt 'collection cannot prompt'
 Assert-Equal $false $policy.collector.mayInstall 'collection cannot install'

@@ -101,6 +101,11 @@ function Get-ApprovedCollectorCatalog {
     $result = Get-ControlledOriginalCollectorCatalog -ConvertFromJsonCommand $ConvertFromJsonCommand
     foreach ($collector in $result.Collectors) {
         $collector.payload.sha256 = Get-Sha256ForSupervisorBytes -Bytes (Get-SyntheticCollectorScriptBytes)
+        # The deliberately stalled adapter sleeps for ten seconds. Shorten
+        # only its in-memory test policy after the real release checks pass.
+        if ('__SCENARIO__' -eq 'TimedOut' -and $collector.collectorId -eq 'collector:windows.device-context') {
+            $collector.operations[0].deadlineMilliseconds = 5000
+        }
     }
     $result
 }
@@ -126,7 +131,7 @@ function Get-PrivilegedCollectionPlanPolicy {
     $policy.worker.payloadSha256=Get-PrivilegedCollectionPlanSha256 -Bytes ([Text.Encoding]::UTF8.GetBytes($source))
     $policy
 }
-'@.Replace('__SOURCE__', $encoded)
+'@.Replace('__SOURCE__', $encoded).Replace('__SCENARIO__', $Scenario)
 }
 
 function Assert-ReadinessSourceReport {

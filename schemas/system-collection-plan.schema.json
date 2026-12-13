@@ -78,7 +78,7 @@
           "items": false
         },
         "maximumAttempts": { "const": 1 },
-        "deadlineMilliseconds": { "const": 5000 },
+        "deadlineMilliseconds": { "const": 300000 },
         "maximumResultUtf8Bytes": { "const": 8192 },
         "cleanup": { "const": "CoordinatorOwnedJobObjectTaskAndPipeVerifiedAbsent" },
         "source": {
@@ -326,10 +326,11 @@
     "deadlines": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["activationMaximumMilliseconds", "operationMaximumMilliseconds", "cancellationGraceMilliseconds", "terminationVerificationMilliseconds", "cleanupMaximumMilliseconds"],
+      "required": ["activationMaximumMilliseconds", "operationMaximumMilliseconds", "phaseMaximumMilliseconds", "cancellationGraceMilliseconds", "terminationVerificationMilliseconds", "cleanupMaximumMilliseconds"],
       "properties": {
-        "activationMaximumMilliseconds": { "type": "integer", "minimum": 100, "maximum": 10000 },
-        "operationMaximumMilliseconds": { "type": "integer", "minimum": 100, "maximum": 60000 },
+        "activationMaximumMilliseconds": { "const": 300000 },
+        "operationMaximumMilliseconds": { "const": 300000 },
+        "phaseMaximumMilliseconds": { "const": 3600000 },
         "cancellationGraceMilliseconds": { "type": "integer", "minimum": 100, "maximum": 2000 },
         "terminationVerificationMilliseconds": { "type": "integer", "minimum": 100, "maximum": 5000 },
         "cleanupMaximumMilliseconds": { "type": "integer", "minimum": 100, "maximum": 5000 }

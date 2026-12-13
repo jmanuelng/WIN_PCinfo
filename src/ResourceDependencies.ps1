@@ -578,6 +578,7 @@ try{
     }finally{if($null -ne $networkKey){$networkKey.Dispose()}}
 }catch{$state=Get-FailureState $_.Exception;Set-Scope $scopes 'scope:resource.mapped-drives' $state (Get-FailureReason $state)}
 
+if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 1 }
 $uncSet=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
 $connectionBoundExceeded=$false
 try{
@@ -661,6 +662,7 @@ if($connectionBoundExceeded){
 $mapped=@($mappedSet.Values|Sort-Object localName,remoteEndpoint)
 $unc=@($uncSet.Values|Sort-Object remoteEndpoint)
 
+if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 2 }
 $printerSet=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
 try{
     # Level 4 reads the local registry/cache. Other levels can open every
@@ -750,6 +752,7 @@ namespace WinPCInfo.ResourceDependencies {
 }catch{$state=Get-FailureState $_.Exception;Set-Scope $scopes 'scope:resource.printers' $state (Get-FailureReason $state)}
 $printers=@($printerSet.Values|Sort-Object name)
 
+if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 3 }
 $driverSet=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
 try{
     $environments=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Print\Environments',$false)
@@ -785,6 +788,7 @@ try{
 }catch{$state=Get-FailureState $_.Exception;Set-Scope $scopes 'scope:resource.printer-drivers' $state (Get-FailureReason $state)}
 $drivers=@($driverSet.Values|Sort-Object name,environment,driverModel)
 
+if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 4 }
 $peripheralSet=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
 try{
     $null=Read-ResourcePeripheralDrivers |
@@ -804,6 +808,7 @@ try{
         }) $maximumPeripherals $scopes 'scope:resource.common-peripherals' $false
     }
 }catch{$state=Get-FailureState $_.Exception;Set-Scope $scopes 'scope:resource.common-peripherals' $state (Get-FailureReason $state)}
+if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 5 }
 $peripherals=@($peripheralSet.Values|Sort-Object class,name,driverVersion)
 $payload=[pscustomobject][ordered]@{
     sourceLocale='und';assessmentUserContextVerified=$true;processRelationship='SameUser'
@@ -834,8 +839,8 @@ function Invoke-BoundedResourceDependenciesSnapshot {
     Initialize-ProcessSupervisorNativeType
     $collector=$Policy.collector;$maximumMilliseconds=[int]$collector.deadlineMilliseconds
     $terminationMilliseconds=[Math]::Min(1000,[Math]::Max(1,[Math]::Floor($maximumMilliseconds/4)))
-    $activeMilliseconds=[Math]::Max(1,$maximumMilliseconds-$terminationMilliseconds)
-    $source=Get-ResourceDependenciesLiveSource
+    $activeMilliseconds=$maximumMilliseconds
+    $source=((Get-CollectorCheckpointSource) + [Environment]::NewLine + (Get-ResourceDependenciesLiveSource))
     $encoded=ConvertTo-ResourceDependenciesEncodedCommand -Source $source
     $startedAt=[DateTimeOffset]::UtcNow
     $executable=[IO.Path]::GetFullPath((Join-Path $PSHOME 'pwsh.exe'))
@@ -864,7 +869,7 @@ function Invoke-BoundedResourceDependenciesSnapshot {
         $native=[WinPCInfo.ProcessSupervisor.NativeRunner]::Run(
             $executable,@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded),
             $PSHOME,$environment,$activeMilliseconds,[int]$collector.resultMaximumUtf8Bytes,4096,
-            (Get-AssessmentCancellationToken),$event,1,$terminationMilliseconds,$false
+            (Get-AssessmentCancellationToken),$event,1,$terminationMilliseconds,$false, 5, (Get-CollectorActivityState)
         )
         if($native.Started -and -not [bool]$native.CompleteOwnedTreeAbsent){
             $exception=[InvalidOperationException]::new('The Resource Dependencies worker tree could not be proved absent.')

@@ -24,6 +24,12 @@ $build = & ./build/BuildConsole.ps1 -Mode Private -Offline -SigningThumbprint $a
 4. Record actual progress and elapsed time. Compare the report with the same package's validated record and independent source observations. Inspect denial, gaps and all eight skipped connectivity scopes. Open, close and reopen. Verify unchanged ciphertext and cleanup of registered plaintext and journals. Respect the restricted export warning. Test cancellation separately.
 5. Review one operational decision with the owner. For a mapped drive and VPN, establish whether the user needs both after replacement, identify the responsible team and define the first-day test. Do not infer dependency from coexistence. Retain the fallback device and verify recovery before considering any reset. No reset or tenant change is part of this test.
 
+## Waiting for a check
+
+Elapsed time covers the whole run. After one minute without a new stage or a verified work milestone, the activity panel lets you know the current step is taking longer. After three minutes you can keep waiting or use **Cancel assessment** to review the stop decision. Choosing **Keep running** returns to the same assessment. It does not restart the inactivity timer. If Windows is waiting for permission, review that prompt directly.
+
+The activity log lists each new stage once. A milestone within a stage clears the warning without adding a duplicate log entry. The progress animation and the clock never reset the inactivity timer. The worker controls individual check timeouts and cleanup. The application separately watches for 45 minutes of silence from the assessment engine, with time waiting for the Windows administrator decision excluded.
+
 ## What to verify on the client
 
 These are source capabilities and limits. **The required Windows 11 demonstration remains outstanding.** Check missing, denied, unsupported, partial and unattempted scopes separately from observed absence. Keep raw values in the private record.

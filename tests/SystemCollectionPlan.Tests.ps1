@@ -354,6 +354,45 @@ if ($watch.ElapsedMilliseconds -gt 3000) {
     Assert-Equal $true $delayed.cleanup.verified 'slow activation still proves cleanup'
 }
 
+# Run the actual supervised synthetic child. Delay successive completed
+# reads, then replay a captured frame and verify that it cannot buy time.
+& {
+    $originalScenario = ${function:Get-SystemCollectionValidationScenario}
+    $originalRead = ${function:Read-BoundedCollectionChannelFrame}
+    $script:StatusDeskTransport = @{State=@{ConsoleMilestone=0}}
+    $probe = @{previous=$null; replay=$false; seen=0}
+    function Get-SystemCollectionValidationScenario([string] $Name) {
+        $fixture = & $originalScenario -Name $Name
+        $fixture.operationDeadlineMilliseconds = 1600
+        $fixture
+    }
+    function Read-BoundedCollectionChannelFrame {
+        param($Stream,$MaximumBytes,$CancellationToken)
+        $json = & $originalRead @PSBoundParameters
+        if ($json -cmatch '"kind":"SystemProgress"') {
+            $probe.seen++
+            if ($probe.replay -and $probe.previous) { return $probe.previous }
+            $probe.previous = $json
+            if (-not $probe.replay) { Start-Sleep -Milliseconds 900 }
+        }
+        $json
+    }
+    try {
+        $active = Invoke-SystemCollectionPlan -Plan $planResult.Plan -PlanDigest $planResult.Digest -ValidationScenario SyntheticSuccess
+        Assert-Equal 'Completed' $active.state 'work continuing beyond one idle interval is retained'
+        Assert-Equal (1 + $probe.seen) $script:StatusDeskTransport.State.ConsoleMilestone 'one admission plus distinct source completions'
+        Assert-Equal $true ($probe.seen -ge 2) 'the controlled worker reported separate completed checks'
+        Assert-Equal $true $active.cleanup.verified 'progress preserves owned cleanup'
+        $probe.replay = $true
+        $probe.previous = $null
+        $script:StatusDeskTransport.State.ConsoleMilestone = 0
+        $repeated = Invoke-SystemCollectionPlan -Plan $planResult.Plan -PlanDigest $planResult.Digest -ValidationScenario SyntheticSuccess
+        Assert-Equal 'SYSTEM.CHANNEL_INTEGRITY_FAILED' $repeated.reasonCode 'a duplicate progress frame cannot renew the operation'
+        Assert-Equal 2 $script:StatusDeskTransport.State.ConsoleMilestone 'a replay cannot increment visible progress'
+        Assert-Equal $true $repeated.cleanup.verified 'replayed progress still requires verified cleanup'
+    } finally { Remove-Variable -Name StatusDeskTransport -Scope Script }
+}
+
 $timeoutWatch = [System.Diagnostics.Stopwatch]::StartNew()
 $timedOut = Invoke-SystemCollectionPlan -Plan $planResult.Plan `
     -PlanDigest $planResult.Digest -ValidationScenario 'Timeout'

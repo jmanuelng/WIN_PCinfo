@@ -27,7 +27,7 @@ Assert-Equal 'StandardUser' $policy.collector.executionContext `
 Assert-Equal 'OfflineOnly' $policy.collector.networkBehavior `
     'inventory cannot make a network request'
 Assert-Equal 1 $policy.collector.maximumAttempts 'collection has one bounded attempt'
-Assert-Equal 10000 $policy.collector.deadlineMilliseconds `
+Assert-Equal 300000 $policy.collector.deadlineMilliseconds `
     'the combined structured source attempt has a finite deadline'
 Assert-Equal 64 $policy.collector.maximumEntriesPerScope `
     'every source scope has a finite evidence ceiling'

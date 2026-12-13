@@ -90,7 +90,10 @@ $first | Add-Member -Force -MemberType ScriptProperty -Name valueState -Value {
     Start-Sleep -Milliseconds 150
     'ObservedValue'
 }
-$delayedRecord = Complete-ValidatedSoftwareInventoryAssessmentRecord $delayedRecord $softwarePolicy $acceptedInput
+# Shorten only the synthetic slow rule. Keep the released policy for rendering.
+$shortPolicy = $softwarePolicy | ConvertTo-Json -Depth 60 | ConvertFrom-Json -Depth 60 -DateKind String
+($shortPolicy.rules | Where-Object findingKind -eq 'machine-software-inventory').deadlineMilliseconds = 100
+$delayedRecord = Complete-ValidatedSoftwareInventoryAssessmentRecord $delayedRecord $shortPolicy $acceptedInput
 $first | Add-Member -Force -NotePropertyName valueState -NotePropertyValue 'ObservedValue'
 $machine = $delayedRecord.findings | Where-Object ruleId -eq 'rule:software.machine-inventory/1.0.0'
 $user = $delayedRecord.findings | Where-Object ruleId -eq 'rule:software.assessment-user-inventory/1.0.0'

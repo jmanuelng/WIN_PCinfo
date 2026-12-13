@@ -223,4 +223,61 @@ if ([System.IO.Directory]::Exists($legacyTemporaryRoot)) {
     throw 'The Process Supervisor left a temporary product root after its fixture matrix.'
 }
 
-Write-Output 'PASS: the exported Process Supervisor passed all nine required process-contract fixtures.'
+# These two native-only fixtures compress the idle window without adding
+# a test override to the exported launch contract or shipping collector.
+function Invoke-IdleFixture {
+    param([string] $Body, [hashtable] $State)
+
+    $childEnvironment = [Collections.Generic.Dictionary[string,string]]::new()
+    $childEnvironment['SystemRoot'] = $env:SystemRoot
+    $source = (Get-CollectorCheckpointSource) + [Environment]::NewLine + $Body
+    $argument = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($source))
+    $cancel = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset)
+    try {
+        $native = [WinPCInfo.ProcessSupervisor.NativeRunner]::Run(
+            [Environment]::ProcessPath, @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$argument),
+            $PSHOME, $childEnvironment, 2500, 4096, 4096, [Threading.CancellationToken]::None,
+            $cancel, 1, 2000, $false, 2, $State
+        )
+        Assert-SupervisorEqual $false $childEnvironment.ContainsKey('WINPCINFO_PROGRESS_PIPE') `
+            'the private pipe handle stays in the launch copy of the environment'
+        Assert-SupervisorEqual $true $native.CompleteOwnedTreeAbsent `
+            'progress supervision leaves no owned worker or descendant running'
+        $native
+    }
+    finally { $cancel.Dispose() }
+}
+
+$state = [hashtable]::Synchronized(@{ ConsoleMilestone = 10L })
+$advancing = Invoke-IdleFixture -State $state -Body @'
+Start-Sleep -Milliseconds 400
+Send-CollectorCheckpoint 1
+Start-Sleep -Milliseconds 1300
+Send-CollectorCheckpoint 2
+Start-Sleep -Milliseconds 1300
+[Console]::Write('done')
+'@
+Assert-SupervisorEqual 'None' ([string] $advancing.FailureStage) `
+    'distinct completed steps renew the idle window beyond its original expiry'
+Assert-SupervisorEqual 'done' ([Text.Encoding]::UTF8.GetString($advancing.StandardOutput)) `
+    'checkpoint traffic never enters the evidence stream'
+Assert-SupervisorEqual 12 $state.ConsoleMilestone 'only forward activity reaches the outer watchdog'
+
+$stalled = Invoke-IdleFixture -State $state -Body @'
+Send-CollectorCheckpoint 1
+foreach ($index in 1..12) {
+    Start-Sleep -Milliseconds 350
+    [Console]::Write('x')
+    [Console]::Error.Write('y')
+    Send-CollectorCheckpoint 0
+    Send-CollectorCheckpoint 1
+    Send-CollectorCheckpoint 3
+}
+'@
+Assert-SupervisorEqual 'Deadline' ([string] $stalled.FailureStage) `
+    'ordinary output, error traffic, duplicate, stale and invalid steps cannot keep a stalled child alive'
+Assert-SupervisorEqual $true ($stalled.StandardOutputBytes -gt 0 -and $stalled.StandardErrorBytes -gt 0) `
+    'the stalled child emitted output on both standard streams before it timed out'
+Assert-SupervisorEqual 13 $state.ConsoleMilestone 'only the first valid step reached the outer watchdog'
+
+Write-Output 'PASS: nine process-contract fixtures and advancing and stalled collector checks.'

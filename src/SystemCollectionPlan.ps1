@@ -281,6 +281,16 @@ try {
         exit 0
     }
 
+    # Only the worker on the authenticated pipe reports completed source
+    # attempts. Even a denied read advances the fixed plan once. No poll,
+    # intermediate row or elapsed-time heartbeat is ever sent.
+    $progress = @{completed=0}
+    function Complete-SystemSource {
+        $progress.completed++
+        $frame = [ordered]@{kind='SystemProgress';nonce=$configuration.nonce;planDigest=$configuration.planDigest;completed=$progress.completed}
+        Write-SystemFrame $pipe ($frame | ConvertTo-Json -Compress) 256 ([Threading.CancellationToken]::None)
+    }
+
     function New-PolicyFieldResult {
         param(
             [string] $FieldId,
@@ -372,6 +382,7 @@ try {
             catch { $null }
             finally { if ($null -ne $buildKey) { $buildKey.Dispose() } }
         }
+        Complete-SystemSource
         $parsedBuildNumber = 0
         if ($buildValue -isnot [string] -or -not [int]::TryParse($buildValue, [ref]$parsedBuildNumber)) {
             return New-PolicyCatalogGap '' 'Unsupported' 'POLICY.MDM_BUILD_UNSUPPORTED'
@@ -464,6 +475,7 @@ try {
                 $failure = Get-PolicyQueryFailureClassification -Exception $_.Exception
                 $control=@();$controlFailureState=$failure.State;$controlFailureReason=$failure.ReasonCode
             }
+            Complete-SystemSource
             try {
                 $security = @(Get-CimInstance -Namespace 'Root\cimv2\mdm\dmmap' `
                     -ClassName 'MDM_Policy_Result01_LocalPoliciesSecurityOptions02' `
@@ -478,6 +490,7 @@ try {
                 $failure = Get-PolicyQueryFailureClassification -Exception $_.Exception
                 $security=@();$securityFailureState=$failure.State;$securityFailureReason=$failure.ReasonCode
             }
+            Complete-SystemSource
             try {
                 $update = @(Get-CimInstance -Namespace 'Root\cimv2\mdm\dmmap' `
                     -ClassName 'MDM_Policy_Result01_Update02' `
@@ -491,6 +504,7 @@ try {
                 $failure = Get-PolicyQueryFailureClassification -Exception $_.Exception
                 $update=@();$updateFailureState=$failure.State;$updateFailureReason=$failure.ReasonCode
             }
+            Complete-SystemSource
         }
 
         $fields = [Collections.Generic.List[object]]::new()
@@ -639,6 +653,7 @@ try {
             $null
         }
     }
+    Complete-SystemSource
     function Read-AppLockerCsp {
         # These five inbox classes are local-system partition metadata. Never
         # query Policy, CodeIntegrity, enterprise data protection, or rule XML.
@@ -668,7 +683,7 @@ try {
                 elseif($_.Exception -is [IO.EndOfStreamException]){$states+='Unavailable'}
                 elseif($_.Exception -is [PlatformNotSupportedException]){$states+='Unsupported'}
                 else{$states+=[string](Get-PolicyQueryFailureClassification -Exception $_.Exception).State}
-            }
+            } finally { Complete-SystemSource }
         }
         $unique=@($states|Select-Object -Unique)
         $state=if($unique.Count -eq 1){$unique[0]}else{'Partial'}
@@ -1268,7 +1283,7 @@ function Invoke-SystemActivationWorker {
             $settings.pipe -cne ('WINPCInfo-SystemCollection-v1-'+$settings.nonce.Substring(0,32)) -or
             $settings.jobName -cne ('Global\WINPCInfo-SystemCollection-v1-'+$settings.nonce.Substring(0,32)) -or
             $settings.maximumBytes -isnot [long] -and $settings.maximumBytes -isnot [int] -or
-            $settings.maximumBytes -ne 8192 -or $settings.deadlineMilliseconds -le 0 -or $settings.deadlineMilliseconds -gt 30000 -or
+            $settings.maximumBytes -ne 8192 -or $settings.deadlineMilliseconds -le 0 -or $settings.deadlineMilliseconds -gt 300000 -or
             $settings.coordinatorProcessId -ne $Configuration.coordinatorProcessId -or
             $settings.executableSha256 -cne $Configuration.executableSha256 -or
             $settings.workerPayloadSha256 -cne $sourceDigest -or
@@ -1279,7 +1294,7 @@ function Invoke-SystemActivationWorker {
                 'ProviderObservedAbsent','EmptyPolicyInstances','PolicyQueryFailure','PolicyClassUnsupported','ContradictoryPolicyResult')) {
             throw 'SYSTEM activation is outside the frozen plan.'
         }
-        if (-not $Configuration.validationFixture -and ($settings.workerFault -ne '' -or $settings.deadlineMilliseconds -ne 5000)) { throw 'Synthetic SYSTEM fault in live phase.' }
+        if (-not $Configuration.validationFixture -and ($settings.workerFault -ne '' -or $settings.deadlineMilliseconds -ne 300000)) { throw 'Synthetic SYSTEM fault in live phase.' }
         $taskName='WINPCInfo-SystemCollection-v1-'+$settings.nonce.Substring(0,32)
         $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($settings|ConvertTo-Json -Compress -Depth 5)))
         $launchSource=$source.Replace('__SYSTEM_WORKER_CONFIGURATION__',$encoded)
@@ -1345,7 +1360,7 @@ function New-SystemCollectionTaskDefinition {
     $definition.Settings.StartWhenAvailable = $false
     $definition.Settings.DisallowStartIfOnBatteries = $false
     $definition.Settings.StopIfGoingOnBatteries = $false
-    $definition.Settings.ExecutionTimeLimit = 'PT10S'
+    $definition.Settings.ExecutionTimeLimit = 'PT1H'
     $definition.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
     $action = $definition.Actions.Create(0) # TASK_ACTION_EXEC
     $action.Path = $Executable
@@ -1402,6 +1417,7 @@ function Start-SystemCollectionTransientTask {
         $expectedArguments = "-NoLogo -NoProfile -NonInteractive -EncodedCommand $EncodedWorker"
         if ($acceptedDefinition.Actions.Count -ne 1 -or
             $acceptedDefinition.Triggers.Count -ne 0 -or
+            [string]$acceptedDefinition.Settings.ExecutionTimeLimit -cne 'PT1H' -or
             -not [string]::Equals(
                 [System.IO.Path]::GetFullPath([string] $acceptedAction.Path),
                 [System.IO.Path]::GetFullPath($Executable),
@@ -1567,7 +1583,7 @@ function Get-SystemCollectionTaskOwnershipDigest {
     if ($Definition.Actions.Count -ne 1 -or $Definition.Triggers.Count -ne 0 -or
         [string]$Definition.Principal.UserId -notin @('SYSTEM','S-1-5-18') -or
         $Definition.Principal.LogonType -ne 5 -or $Definition.Principal.RunLevel -ne 1 -or
-        [string]$Definition.Settings.ExecutionTimeLimit -ne 'PT10S' -or $Definition.Settings.MultipleInstances -ne 2) {
+        [string]$Definition.Settings.ExecutionTimeLimit -cnotin @('PT1H','PT10S') -or $Definition.Settings.MultipleInstances -ne 2) {
         throw 'The task is outside the fixed SYSTEM worker contract.'
     }
     $action = $Definition.Actions.Item(1)
@@ -1576,6 +1592,11 @@ function Get-SystemCollectionTaskOwnershipDigest {
         executable = [IO.Path]::GetFullPath([string]$action.Path).ToUpperInvariant()
         arguments = [string]$action.Arguments
         directory = [IO.Path]::GetFullPath([string]$action.WorkingDirectory).ToUpperInvariant()
+    }
+    # Pre-inactivity journals hashed the fixed ten-second definition without
+    # a ceiling field. Preserve their exact digest only for that old shape.
+    if ($Definition.Settings.ExecutionTimeLimit -ceq 'PT1H') {
+        $ownership.executionTimeLimit = 'PT1H'
     }
     Get-ObjectDigest -Value $ownership -ConvertToJsonCommand (Get-Command ConvertTo-Json -CommandType Cmdlet)
 }
@@ -1918,9 +1939,11 @@ function Invoke-SystemCollectionPlan {
     $server = $null
     $worker = $null
     $taskActivation = $null
-    $deadline = [System.Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken)
-    # Activation includes scheduler startup and authenticated peer admission.
-    # The operation has its own budget after admission, on the same linked token.
+    $ceiling = [Threading.CancellationTokenSource]::new([int]$policy.deadlines.phaseMaximumMilliseconds)
+    $deadline = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken,$ceiling.Token)
+    $desk = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
+    # The linked deadline can renew only for authenticated milestones.
+    # Neither a cancelled request nor the independent ceiling can restart.
     $deadline.CancelAfter([int] $policy.deadlines.activationMaximumMilliseconds)
     $cleanupVerified = $false
     $pipeAbsent = $false
@@ -2073,6 +2096,9 @@ function Invoke-SystemCollectionPlan {
             [int] $scenario.operationDeadlineMilliseconds
         } else { [int] $policy.deadlines.operationMaximumMilliseconds }
         $deadline.CancelAfter($operationLimit)
+        if ($null -ne $desk) {
+            $desk.Value.State.ConsoleMilestone = 1 + [int]$desk.Value.State['ConsoleMilestone']
+        }
         if (-not $validationFixture) {
             # LocalSystem provenance becomes true only after the authenticated
             # worker has proved SID S-1-5-18, its process identity, payload
@@ -2094,10 +2120,28 @@ function Invoke-SystemCollectionPlan {
             -Json ($request | ConvertTo-Json -Compress -Depth 10) `
             -MaximumBytes ([int] $policy.channel.maximumMessageUtf8Bytes) `
             -CancellationToken $deadline.Token
-        $failureStage = 'RESULT_READ'
-        $resultJson = Read-BoundedCollectionChannelFrame -Stream $server `
-            -MaximumBytes ([int] $policy.channel.maximumMessageUtf8Bytes) `
-            -CancellationToken $deadline.Token
+        # Exactly one provider read, at most five AppLocker classes, the OS
+        # build and three policy classes. Match the exact, sequential wire
+        # representation on the admitted peer's pipe before granting time.
+        $completed = 0
+        while ($true) {
+            $failureStage = 'RESULT_READ'
+            $resultJson = Read-BoundedCollectionChannelFrame -Stream $server `
+                -MaximumBytes ([int] $policy.channel.maximumMessageUtf8Bytes) `
+                -CancellationToken $deadline.Token
+            $failureStage = 'RESULT_PROTOCOL'
+            $deadline.Token.ThrowIfCancellationRequested()
+            if (-not $resultJson.StartsWith('{"kind":"SystemProgress"', [StringComparison]::Ordinal)) { break }
+            $completed++
+            $expected = '{"kind":"SystemProgress","nonce":"' + $nonce + '","planDigest":"' + $PlanDigest + '","completed":' + $completed + '}'
+            if ($completed -gt 10 -or -not $resultJson.Equals($expected, [StringComparison]::Ordinal)) {
+                throw 'SYSTEM source progress violated the frozen plan.'
+            }
+            $deadline.CancelAfter($operationLimit)
+            if ($null -ne $desk) {
+                $desk.Value.State.ConsoleMilestone = 1 + [int]$desk.Value.State['ConsoleMilestone']
+            }
+        }
         # A complete frame from the authenticated worker is now untrusted input
         # to the closed result parser. Malformed JSON or an unexpected field is
         # protocol corruption, not ordinary worker loss, and therefore closes
@@ -2396,6 +2440,7 @@ function Invoke-SystemCollectionPlan {
             $cleanupRetries += [int] $cleanupProbe.Retries
         }
         $deadline.Dispose()
+        $ceiling.Dispose()
         $cleanupVerified = $workerTreeAbsent -and $pipeAbsent -and $taskAbsent -and
             $syntheticCleanupAbsent
     }

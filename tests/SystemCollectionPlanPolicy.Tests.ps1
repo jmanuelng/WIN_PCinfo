@@ -36,8 +36,11 @@ Assert-Equal 'ActiveMicrosoftSignedPowerShellHost' $operation.executable `
     'the operation is bound to the already verified active PowerShell host'
 Assert-Equal 1 $operation.maximumAttempts `
     'the privileged read cannot be retried outside its one approved attempt'
-Assert-Equal 5000 $operation.deadlineMilliseconds `
-    'the operation carries its own frozen execution bound'
+Assert-Equal 300000 $operation.deadlineMilliseconds `
+    'the SYSTEM operation carries a five-minute inactivity budget'
+Assert-Equal 300000 $policy.deadlines.activationMaximumMilliseconds 'five-minute activation inactivity bound'
+Assert-Equal $operation.deadlineMilliseconds $policy.deadlines.operationMaximumMilliseconds 'worker and coordinator agree'
+Assert-Equal 3600000 $policy.deadlines.phaseMaximumMilliseconds 'bounded one-hour lifetime remains independent of progress'
 Assert-Equal 8192 $operation.maximumResultUtf8Bytes `
     'the restricted result cannot exceed the channel evidence ceiling'
 Assert-Equal 'CoordinatorOwnedJobObjectTaskAndPipeVerifiedAbsent' $operation.cleanup `

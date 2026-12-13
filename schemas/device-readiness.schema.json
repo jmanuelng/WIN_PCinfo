@@ -29,7 +29,7 @@
         "mayDownload": { "const": false }, "maySelfElevate": { "const": false },
         "writesAllowed": { "const": false },
         "maximumAttempts": { "const": 1 },
-        "deadlineMilliseconds": { "const": 5000 },
+        "deadlineMilliseconds": { "const": 300000 },
         "standardOutputMaximumBytes": { "const": 16384 },
         "standardErrorMaximumBytes": { "const": 4096 },
         "sourceBounds": { "const": { "activationRows": 16, "enclosureRows": 1, "chassisCodes": 8, "batteryRows": 1, "overflowProbeRows": 1 } },

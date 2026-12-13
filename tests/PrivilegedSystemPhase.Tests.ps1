@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
-foreach ($name in @('Contracts','ContractValidator','PrivilegedCollectionPlan','SystemCollectionPlan')) {
+foreach ($name in @('Contracts','ContractValidator','ProcessSupervisor','FirmwareReadiness','AdministratorExposure','PrivilegedCollectionPlan','SystemCollectionPlan')) {
     . (Join-Path $repositoryRoot "src/$name.ps1")
 }
 $plan = [pscustomobject][ordered]@{
@@ -21,10 +21,14 @@ $plan = [pscustomobject][ordered]@{
 }
 $digest = Get-ObjectDigest -Value $plan -ConvertToJsonCommand (Get-Command ConvertTo-Json -CommandType Cmdlet)
 $systemPlan = New-SystemCollectionPlan -PreparationPlan $plan -PreparationPlanDigest $digest
+$script:StatusDeskTransport = @{State=@{ConsoleMilestone=0}}
 $result = Invoke-PrivilegedCollectionPlan -PreparationPlan $plan -PlanDigest $digest `
+    -FirmwareScenario Supported -AdministratorScenario LocalPrincipal `
     -AssessmentUserContext 'subject:synthetic-user:primary' -LocalPackageProtector 'protector:synthetic-initiator' `
     -ValidationScenario AcceptedElevation -SystemPlanResult $systemPlan -SystemValidationScenario SyntheticSuccess
 Assert-Equal 'Completed' $result.state 'one administrator session completes'
+Assert-Equal $true ($script:StatusDeskTransport.State.ConsoleMilestone -ge 2) 'administrator completions precede the SYSTEM handoff'
+Remove-Variable -Scope Script -Name StatusDeskTransport
 Assert-Equal 'Completed' $result.PrivateSystemResult.state 'the same session activates the predefined SYSTEM sub-plan'
 Assert-Equal 1 $result.elevation.uacInteractionCount 'SYSTEM activation reuses the one administrator authorization'
 Assert-Equal $true $result.PrivateSystemResult.cleanup.verified 'SYSTEM worker and channel absence is verified'

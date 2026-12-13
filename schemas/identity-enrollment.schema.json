@@ -47,7 +47,7 @@
         "dependencies": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
         "mayPrompt": { "const": false }, "mayInstall": { "const": false }, "mayDownload": { "const": false },
         "maySelfElevate": { "const": false }, "writesAllowed": { "const": false }, "maximumAttempts": { "const": 1 },
-        "deadlineMilliseconds": { "const": 5000 }, "resultMaximumUtf8Bytes": { "enum": [4096, 8192] },
+        "deadlineMilliseconds": { "const": 300000 }, "resultMaximumUtf8Bytes": { "enum": [4096, 8192] },
         "cleanup": { "enum": ["NoArtifacts", "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent", "CoordinatorOwnedJobObjectTaskPipeAndWorkerVerifiedAbsent"] }
       }
     },
@@ -64,7 +64,7 @@
         "privilege": { "const": "NoElevation" }, "networkBehavior": { "const": "OfflineOnly" }, "executable": { "const": "ActiveMicrosoftSignedPowerShellHost" },
         "dependencies": { "const": ["WIN-PCInfo Process Supervisor"] }, "mayPrompt": { "const": false }, "mayInstall": { "const": false },
         "mayDownload": { "const": false }, "maySelfElevate": { "const": false }, "writesAllowed": { "const": false },
-        "maximumAttempts": { "const": 1 }, "deadlineMilliseconds": { "const": 2000 },
+        "maximumAttempts": { "const": 1 }, "deadlineMilliseconds": { "const": 300000 },
         "maximumInputObservations": { "type": "integer", "minimum": 1, "maximum": 5 }, "maximumOutputFindings": { "const": 1 },
         "cleanup": { "const": "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent" }, "missingEvidenceOutcome": { "const": "Indeterminate" }
       }

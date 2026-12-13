@@ -693,6 +693,7 @@ $scopeIds=@(
 )
 $scopes=@($scopeIds|ForEach-Object {New-Scope $_})
 $entries=[Collections.Generic.List[object]]::new();$counts=@{}
+$completedSources=0
 $uninstallKey='SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
 foreach($context in @('Machine','AssessmentUser')){
     foreach($viewName in @('Registry32','Registry64')){
@@ -740,6 +741,8 @@ foreach($context in @('Machine','AssessmentUser')){
             }
         }catch{$state=Failure-State $_.Exception;Set-Scope $scopes $scopeId $state 'SOFTWARE.REGISTRY_SOURCE_FAILED'}
         finally{if($null -ne $root){$root.Dispose()};if($null -ne $baseKey){$baseKey.Dispose()}}
+        $completedSources++
+        if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint $completedSources }
     }
 }
 
@@ -803,6 +806,8 @@ foreach($msiContext in @('Machine','AssessmentUser')){
         if($result.malformed){Set-Scope $scopes $scopeId 'Partial' 'SOFTWARE.INSTALLER_ENTRY_MALFORMED'}
         if($result.unavailable){Set-Scope $scopes $scopeId 'Partial' 'SOFTWARE.INSTALLER_ENTRY_UNAVAILABLE'}
       }catch{$state=Failure-State $_.Exception;Set-Scope $scopes $scopeId $state 'SOFTWARE.INSTALLER_SOURCE_FAILED'}
+      $completedSources++
+      if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint $completedSources }
 }
 
 function Add-PackageRows($packages,[string]$scopeId,[string]$context){
@@ -835,10 +840,12 @@ try{
     $manager=[Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
     Add-PackageRows ($manager.FindPackagesForUser('')) 'scope:software.msix.assessment-user' 'AssessmentUser'
 }catch{$state=Failure-State $_.Exception;Set-Scope $scopes 'scope:software.msix.assessment-user' $state 'SOFTWARE.PACKAGE_USER_SOURCE_FAILED'}
+if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 7 }
 try{
     $manager=[Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
     Add-PackageRows ($manager.FindPackages()) 'scope:software.msix.machine' 'MachineAllUsers'
 }catch{$state=Failure-State $_.Exception;Set-Scope $scopes 'scope:software.msix.machine' $state 'SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED'}
+if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 8 }
 
 $payload=[pscustomobject][ordered]@{
     assessmentUserContextVerified=$true;processRelationship='SameUser';observedExecutionContext='StandardUser'
@@ -875,9 +882,7 @@ function Invoke-BoundedSoftwareInventorySnapshot {
     Initialize-ProcessSupervisorNativeType
     $collector = $Policy.collector
     $terminationMilliseconds = 1000
-    $activeMilliseconds = [Math]::Max(
-        1, [int]$collector.deadlineMilliseconds - $terminationMilliseconds
-    )
+    $activeMilliseconds = [int]$collector.deadlineMilliseconds
     $startedAt = [DateTimeOffset]::UtcNow
     $windowsDirectory = [Environment]::GetFolderPath('Windows')
     $executable = [IO.Path]::GetFullPath((Join-Path $windowsDirectory `
@@ -910,7 +915,7 @@ function Invoke-BoundedSoftwareInventorySnapshot {
     $null = [IO.Directory]::CreateDirectory($compilerBoundary)
     $environment['TEMP'] = $compilerBoundary
     $environment['TMP'] = $compilerBoundary
-    $encoded = ConvertTo-SoftwareInventoryEncodedCommand -Source (Get-SoftwareInventoryLiveSource)
+    $encoded = ConvertTo-SoftwareInventoryEncodedCommand -Source ((Get-CollectorCheckpointSource) + [Environment]::NewLine + (Get-SoftwareInventoryLiveSource))
     $eventName = "Local\WINPCInfo-SoftwareInventory-$([Guid]::NewGuid().ToString('N'))"
     [bool]$created = $false; $event = $null
     try {
@@ -923,7 +928,7 @@ function Invoke-BoundedSoftwareInventorySnapshot {
             (Split-Path -Parent $executable), $environment, $activeMilliseconds,
             [int]$collector.resultMaximumUtf8Bytes, 4096,
             (Get-AssessmentCancellationToken), $event, 1,
-            $terminationMilliseconds, $false
+            $terminationMilliseconds, $false, 8, (Get-CollectorActivityState)
         )
         if ($native.Started -and -not $native.CompleteOwnedTreeAbsent) {
             $exception = [InvalidOperationException]::new(

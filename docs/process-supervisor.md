@@ -23,9 +23,9 @@ The schema-validated [Approved Collector Catalog](spec/releases/2.0.0-preview.1-
 - the collector and operation identities;
 - resolution to the literal active `pwsh.exe` under `PSHOME` and a valid Microsoft Authenticode signer;
 - the exact embedded collector-payload digest and fixed `-EncodedCommand` argument vector;
-- a replacement four-variable environment instead of parent-environment inheritance;
+- a replacement environment with four approved variables and, for live device operations, a fifth carrying only the supervisor-created progress pipe write handle;
 - the validated active `PSHOME` as a non-writing working boundary;
-- a five-second operation deadline, per-operation stdout bounds (4 KiB for the original probe, 8 KiB for historical Device Readiness, and 16 KiB for device context), a 4 KiB stderr bound, and a 750 ms cooperative-cancellation grace interval;
+- five minutes of inactivity for live device checks and a five-second deadline for the synthetic safety probe, per-operation stdout bounds (4 KiB for the original probe, 8 KiB for historical Device Readiness, and 16 KiB for device context), a 4 KiB stderr bound, and a 750 ms cooperative-cancellation grace interval;
 - a two-second hard-termination verification bound; and
 - suspended startup, mandatory Windows Job Object assignment, kill-on-close behavior, and `NotStarted` when Job assignment is incompatible.
 
@@ -43,7 +43,11 @@ If Job assignment is incompatible, the safe fallback is no execution: the still-
 
 Cancellation signals a run-unique named Windows event whose name is supplied through the fixed environment contract. The synthetic collector may only open that event. If it exits within 750 ms, the result records cooperative cancellation. If it ignores the event, the supervisor terminates the complete Job Object and records hard cancellation. Every wait after a termination request is bounded by two seconds; failure to prove absence becomes `PROCESS.TERMINATION_INCOMPLETE` rather than an infinite wait or a false cleanup claim. Both ordinary cancellation paths acknowledge within the parent specification's two-second budget and return only after cleanup verification.
 
-A deadline is independent of cancellation. Deadline expiry immediately terminates the Job and produces `TimedOut` coverage with `PROCESS.DEADLINE_EXCEEDED`.
+The native runner starts a monotonic clock when it resumes the worker. For supervised checks with a progress channel, each new completed step renews the five-minute inactivity window. Device Readiness has three steps covering computer, processor and Windows queries. Device context adds licensing, enclosure and battery checks. A completed query may reveal an evidence gap. A worker blocked on its first query still times out.
+
+Only the child write end of an anonymous pipe is inherited for progress. The worker sends one byte per completed step. The supervisor reads at most 64 bytes per poll and accepts only increasing ordinals within the reviewed range. An optional skipped step is allowed. Zero, repeated, backward and out-of-range ordinals, elapsed time, stdout and stderr cannot renew the window. The outer console receives only a cumulative activity counter. Both ends close with the run and progress never enters the evidence payload.
+
+The absolute ceiling is one window plus one per declared checkpoint. Even an eight-source inventory cannot exceed 45 minutes, and a repeated checkpoint earns no time. Expiry of either limit terminates the Job and produces `TimedOut` coverage with `PROCESS.DEADLINE_EXCEEDED`. Cancellation and output limits remain independent. Synthetic probes and controlled tests retain short limits to exercise cleanup without waiting for live budgets.
 
 ## Untrusted output and privacy
 

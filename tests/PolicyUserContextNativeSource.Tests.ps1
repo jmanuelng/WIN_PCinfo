@@ -107,8 +107,8 @@ $maximumLength=0
 $policy=Get-PrivilegedCollectionPlanPolicy
 $systemPolicy=Get-SystemCollectionPlanPolicy
 $maximumDeadline=[int]$policy.deadlines.connectMaximumMilliseconds +
-    [int]$policy.deadlines.operationMaximumMilliseconds +
-    [int]$systemPolicy.deadlines.operationMaximumMilliseconds +
+    3 * [int]$policy.deadlines.operationMaximumMilliseconds +
+    [int]$systemPolicy.deadlines.phaseMaximumMilliseconds +
     [int]$systemPolicy.deadlines.cleanupMaximumMilliseconds +
     [int]$systemPolicy.deadlines.cancellationGraceMilliseconds +
     [int]$systemPolicy.deadlines.terminationVerificationMilliseconds +

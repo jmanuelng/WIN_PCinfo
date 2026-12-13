@@ -5,7 +5,7 @@
   "limits": {
     "maximumArgumentCount": 8,
     "maximumArgumentUtf8Bytes": 30000,
-    "maximumEnvironmentVariables": 4,
+    "maximumEnvironmentVariables": 5,
     "maximumEnvironmentValueUtf8Bytes": 30000
   },
   "collectors": [
@@ -21,7 +21,7 @@
       "payload": {
         "kind": "EncodedReleaseSource",
         "encoding": "PowerShellEncodedCommandUtf16Le",
-        "sha256": "a0ec7bda1e13eb250fcae4eaa5fc112502e38c8e90b6d3d27492a121d266e359"
+        "sha256": "2248693f6fdc964dcb7270d37d5f522536ba68378ecc3404cb6dfc7c104ab044"
       },
       "workingBoundary": {
         "kind": "ActivePowerShellHome",
@@ -74,7 +74,7 @@
       "payload": {
         "kind": "EncodedReleaseSource",
         "encoding": "PowerShellEncodedCommandUtf16Le",
-        "sha256": "a0ec7bda1e13eb250fcae4eaa5fc112502e38c8e90b6d3d27492a121d266e359"
+        "sha256": "2248693f6fdc964dcb7270d37d5f522536ba68378ecc3404cb6dfc7c104ab044"
       },
       "workingBoundary": { "kind": "ActivePowerShellHome", "writesAllowed": false },
       "environment": {
@@ -83,7 +83,8 @@
           { "name": "SystemRoot", "valueSource": "WindowsDirectory" },
           { "name": "WINPCINFO_CANCEL_EVENT", "valueSource": "CancellationEventName" },
           { "name": "WINPCINFO_OPERATION_MODE", "valueSource": "OperationMode" },
-          { "name": "WINPCINFO_ENCODED_PAYLOAD", "valueSource": "EncodedPayload" }
+          { "name": "WINPCINFO_ENCODED_PAYLOAD", "valueSource": "EncodedPayload" },
+          { "name": "WINPCINFO_PROGRESS_PIPE", "valueSource": "SupervisorWriteHandle" }
         ]
       },
       "treeControl": {
@@ -102,7 +103,8 @@
             "-EncodedCommand",
             "{EncodedCollectorPayload}"
           ],
-          "deadlineMilliseconds": 5000,
+          "deadlineMilliseconds": 300000,
+          "checkpointCount": 3,
           "standardOutputMaximumBytes": 8192,
           "standardErrorMaximumBytes": 4096,
           "cancellationGraceMilliseconds": 750,
@@ -124,7 +126,7 @@
       "payload": {
         "kind": "EncodedReleaseSource",
         "encoding": "PowerShellEncodedCommandUtf16Le",
-        "sha256": "a0ec7bda1e13eb250fcae4eaa5fc112502e38c8e90b6d3d27492a121d266e359"
+        "sha256": "2248693f6fdc964dcb7270d37d5f522536ba68378ecc3404cb6dfc7c104ab044"
       },
       "workingBoundary": { "kind": "ActivePowerShellHome", "writesAllowed": false },
       "environment": {
@@ -133,7 +135,8 @@
           { "name": "SystemRoot", "valueSource": "WindowsDirectory" },
           { "name": "WINPCINFO_CANCEL_EVENT", "valueSource": "CancellationEventName" },
           { "name": "WINPCINFO_OPERATION_MODE", "valueSource": "OperationMode" },
-          { "name": "WINPCINFO_ENCODED_PAYLOAD", "valueSource": "EncodedPayload" }
+          { "name": "WINPCINFO_ENCODED_PAYLOAD", "valueSource": "EncodedPayload" },
+          { "name": "WINPCINFO_PROGRESS_PIPE", "valueSource": "SupervisorWriteHandle" }
         ]
       },
       "treeControl": {
@@ -152,7 +155,8 @@
             "-EncodedCommand",
             "{EncodedCollectorPayload}"
           ],
-          "deadlineMilliseconds": 5000,
+          "deadlineMilliseconds": 300000,
+          "checkpointCount": 6,
           "standardOutputMaximumBytes": 16384,
           "standardErrorMaximumBytes": 4096,
           "cancellationGraceMilliseconds": 750,

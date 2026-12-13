@@ -43,7 +43,7 @@ Certificate identifiers, SHA-256 fingerprints of public certificate bytes, dates
 
 WIN-PCInfo checks only `HasPrivateKey`, a presence flag. It never requests a private-key handle, key bytes, PFX/PKCS#12 data, export policy, enrollment action, repair, import, deletion, or trust-setting operation. It makes no change to a store or trust configuration.
 
-Chain evaluation is deliberately offline. Intermediate-certificate downloads are disabled and revocation mode is `NoCheck`; therefore the result makes no claim about current online revocation status. Store access and chain building run in a coordinator-owned Job Object worker. The 30-second operation limit covers those potentially blocking Windows APIs, and the coordinator must prove the entire worker tree absent before accepting its output. The application source comments explain these boundaries beside the security-sensitive Windows APIs.
+Chain evaluation is deliberately offline. Intermediate-certificate downloads are disabled and revocation mode is `NoCheck`; therefore the result makes no claim about current online revocation status. Store access and chain building run in a coordinator-owned Job Object worker. A five-minute inactivity limit applies between completed certificate purposes, and the coordinator must prove the entire worker tree absent before accepting its output. The application source comments explain these boundaries beside the security-sensitive Windows APIs.
 
 If the current process cannot be verified as the Assessment User, all six purpose scopes fail safely before a store is opened. An alternate administrator is never silently treated as that user.
 

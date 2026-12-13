@@ -53,7 +53,17 @@ function Get-ApprovedCollectorCatalog {
                 $_.treeControl.mode -ne 'WindowsJobObjectRequired' -or
                 $_.treeControl.incompatibleDisposition -ne 'NotStarted'
             }).Count -gt 0 -or $legacyOperation.Count -ne 1 -or $deviceOperation.Count -ne 1 -or
-            $contextOperation.Count -ne 1) {
+            $contextOperation.Count -ne 1 -or
+            $deviceOperation[0].deadlineMilliseconds -ne 300000 -or
+            $contextOperation[0].deadlineMilliseconds -ne 300000 -or
+            $deviceOperation[0].checkpointCount -ne 3 -or
+            $contextOperation[0].checkpointCount -ne 6 -or
+            @($catalog.collectors | Where-Object {
+                $_.collectorId -ne 'collector:synthetic.windows.os' -and
+                ($_.environment.variables.Count -ne 5 -or
+                 $_.environment.variables[4].name -cne 'WINPCINFO_PROGRESS_PIPE' -or
+                 $_.environment.variables[4].valueSource -cne 'SupervisorWriteHandle')
+            }).Count -ne 0) {
             throw 'Collector catalog semantic closure failed.'
         }
 
@@ -72,6 +82,28 @@ function Get-ApprovedCollectorCatalog {
             Digest = ''
         }
     }
+}
+
+function Get-CollectorActivityState {
+    $transport = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
+    if ($null -ne $transport -and $null -ne $transport.Value) { $transport.Value.State }
+}
+
+function Get-CollectorCheckpointSource {
+    # The parent injects only the write end of this per-launch anonymous
+    # pipe. No path, checkpoint value or command comes from the operator.
+    @'
+$script:collectorProgressPipe = $null
+if ($env:WINPCINFO_PROGRESS_PIPE) {
+    $script:collectorProgressPipe = [IO.Pipes.AnonymousPipeClientStream]::new(
+        [IO.Pipes.PipeDirection]::Out, $env:WINPCINFO_PROGRESS_PIPE)
+}
+function Send-CollectorCheckpoint([byte]$Ordinal) {
+    if ($null -ne $script:collectorProgressPipe) {
+        $script:collectorProgressPipe.WriteByte($Ordinal)
+    }
+}
+'@
 }
 
 function Initialize-ProcessSupervisorNativeType {
@@ -418,6 +450,20 @@ namespace WinPCInfo.ProcessSupervisor
                 WaitForSingleObject(rootProcess, (uint)verificationMilliseconds) == WAIT_OBJECT_0;
         }
 
+        // Only a forward step in the worker's fixed set of completed operations
+        // can renew the idle window. Reads are bounded even for a noisy child.
+        private static int ReadCheckpoint(IntPtr pipe, byte[] buffer, int highest, int maximum)
+        {
+            if (pipe == IntPtr.Zero || highest == maximum) return highest;
+            if (!PeekNamedPipe(pipe, IntPtr.Zero, 0, IntPtr.Zero, out uint available, IntPtr.Zero)
+                || available == 0) return highest;
+            if (!ReadFile(pipe, buffer, Math.Min(available, (uint)buffer.Length), out uint read, IntPtr.Zero))
+                return highest;
+            for (int i = 0; i < read; i++)
+                if (buffer[i] > highest && buffer[i] <= maximum) highest = buffer[i];
+            return highest;
+        }
+
         public static NativeRunResult Run(
             string executable, string[] arguments, string workingDirectory,
             IDictionary<string, string> environment, int deadlineMilliseconds,
@@ -427,11 +473,27 @@ namespace WinPCInfo.ProcessSupervisor
             int cancellationGraceMilliseconds, int terminationVerificationMilliseconds,
             bool simulateJobIncompatible)
         {
+            return Run(executable, arguments, workingDirectory, environment, deadlineMilliseconds,
+                standardOutputLimit, standardErrorLimit, cancellationToken, cancellationEvent,
+                cancellationGraceMilliseconds, terminationVerificationMilliseconds, simulateJobIncompatible, 0, null);
+        }
+
+        public static NativeRunResult Run(
+            string executable, string[] arguments, string workingDirectory,
+            IDictionary<string, string> environment, int deadlineMilliseconds,
+            int standardOutputLimit, int standardErrorLimit,
+            System.Threading.CancellationToken cancellationToken,
+            System.Threading.EventWaitHandle cancellationEvent,
+            int cancellationGraceMilliseconds, int terminationVerificationMilliseconds,
+            bool simulateJobIncompatible, int checkpointCount, System.Collections.IDictionary activityState)
+        {
+            if (checkpointCount < 0 || checkpointCount > 64) throw new ArgumentOutOfRangeException(nameof(checkpointCount));
             var result = new NativeRunResult { FailureStage = NativeFailureStage.None, ExitCode = -1,
                 StandardOutput = Array.Empty<byte>(), StandardError = Array.Empty<byte>(),
                 CancellationMode = NativeCancellationMode.None };
             IntPtr job = IntPtr.Zero, stdoutRead = IntPtr.Zero, stdoutWrite = IntPtr.Zero;
             IntPtr stderrRead = IntPtr.Zero, stderrWrite = IntPtr.Zero, environmentBlock = IntPtr.Zero;
+            IntPtr progressRead = IntPtr.Zero, progressWrite = IntPtr.Zero;
             PROCESS_INFORMATION process = new PROCESS_INFORMATION();
             int peakActive = 0;
             try
@@ -458,6 +520,15 @@ namespace WinPCInfo.ProcessSupervisor
                     !CreatePipe(out stderrRead, out stderrWrite, ref attributes, 0) ||
                     !SetHandleInformation(stderrRead, HANDLE_FLAG_INHERIT, 0))
                 { result.FailureStage = NativeFailureStage.CreateOutputPipes; result.NativeError = Marshal.GetLastWin32Error(); return result; }
+
+                if (checkpointCount > 0)
+                {
+                    if (!CreatePipe(out progressRead, out progressWrite, ref attributes, 0) ||
+                        !SetHandleInformation(progressRead, HANDLE_FLAG_INHERIT, 0))
+                    { result.FailureStage = NativeFailureStage.CreateOutputPipes; result.NativeError = Marshal.GetLastWin32Error(); return result; }
+                    environment = new Dictionary<string, string>(environment, StringComparer.OrdinalIgnoreCase);
+                    environment["WINPCINFO_PROGRESS_PIPE"] = progressWrite.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
 
                 var startup = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>(),
                     dwFlags = STARTF_USESTDHANDLES, hStdInput = IntPtr.Zero,
@@ -499,6 +570,7 @@ namespace WinPCInfo.ProcessSupervisor
                 var stderrCapture = new CaptureBuffer(standardErrorLimit);
                 CloseHandle(stdoutWrite); stdoutWrite = IntPtr.Zero;
                 CloseHandle(stderrWrite); stderrWrite = IntPtr.Zero;
+                if (progressWrite != IntPtr.Zero) { CloseHandle(progressWrite); progressWrite = IntPtr.Zero; }
 
                 if (ResumeThread(process.hThread) == UInt32.MaxValue)
                 {
@@ -509,8 +581,13 @@ namespace WinPCInfo.ProcessSupervisor
                 }
                 else
                 {
-                    DateTime deadline = DateTime.UtcNow.AddMilliseconds(deadlineMilliseconds);
-                    DateTime cancellationDeadline = DateTime.MaxValue;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    // A fixed 30-minute cutoff would truncate a healthy eight-source
+                    // inventory. Only the finite declared milestones can add windows.
+                    long safetyLimitMilliseconds = (checkpointCount + 1L) * deadlineMilliseconds;
+                    long lastProgress = 0, cancellationDeadline = long.MaxValue;
+                    int highest = 0;
+                    var checkpointBuffer = new byte[64];
                     bool cancellationRequested = false;
                     bool outputLimitObserved = false;
                     while (true)
@@ -567,11 +644,11 @@ namespace WinPCInfo.ProcessSupervisor
                             break;
                         }
 
-                        DateTime now = DateTime.UtcNow;
+                        long now = clock.ElapsedMilliseconds;
                         if (!cancellationRequested && cancellationToken.IsCancellationRequested)
                         {
                             cancellationRequested = true;
-                            cancellationDeadline = now.AddMilliseconds(cancellationGraceMilliseconds);
+                            cancellationDeadline = now + cancellationGraceMilliseconds;
                             try { cancellationEvent.Set(); }
                             catch
                             {
@@ -590,12 +667,27 @@ namespace WinPCInfo.ProcessSupervisor
                                 result.FailureStage = NativeFailureStage.TerminationIncomplete;
                             break;
                         }
-                        if (!cancellationRequested && now >= deadline)
+                        if (!cancellationRequested && (now - lastProgress >= deadlineMilliseconds ||
+                            (checkpointCount > 0 && now >= safetyLimitMilliseconds)))
                         {
                             result.FailureStage = NativeFailureStage.Deadline;
                             if (!TerminateJobWithin(job, process.hProcess, terminationVerificationMilliseconds))
                                 result.FailureStage = NativeFailureStage.TerminationIncomplete;
                             break;
+                        }
+                        if (!cancellationRequested && highest < checkpointCount)
+                        {
+                            int next = ReadCheckpoint(progressRead, checkpointBuffer, highest, checkpointCount);
+                            if (next > highest)
+                            {
+                                highest = next;
+                                lastProgress = now;
+                                if (activityState != null)
+                                {
+                                    lock (activityState.SyncRoot)
+                                        activityState["ConsoleMilestone"] = Convert.ToInt64(activityState["ConsoleMilestone"]) + 1;
+                                }
+                            }
                         }
                     }
                 }
@@ -646,6 +738,8 @@ namespace WinPCInfo.ProcessSupervisor
             finally
             {
                 if (environmentBlock != IntPtr.Zero) Marshal.FreeHGlobal(environmentBlock);
+                if (progressRead != IntPtr.Zero) CloseHandle(progressRead);
+                if (progressWrite != IntPtr.Zero) CloseHandle(progressWrite);
                 if (stdoutRead != IntPtr.Zero) CloseHandle(stdoutRead);
                 if (stdoutWrite != IntPtr.Zero) CloseHandle(stdoutWrite);
                 if (stderrRead != IntPtr.Zero) CloseHandle(stderrRead);
@@ -663,8 +757,8 @@ namespace WinPCInfo.ProcessSupervisor
 function Get-SyntheticCollectorScriptBytes {
 $script = @'
 $ErrorActionPreference = 'Stop'
-[System.Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-[System.Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 $Operation = [System.Environment]::GetEnvironmentVariable('WINPCINFO_OPERATION_MODE')
 function Get-DeviceSourceAccessState {
     param($Failure)
@@ -689,11 +783,17 @@ function Get-BaseDeviceActualPayload {
     # keep separate identities and authority. This helper shares only their
     # common bounded projections; each caller still supplies its own exact
     # ComputerSystem property allowlist before adding operation-specific facts.
+    # Only this branch has a native progress handle. Keep checkpoints inside
+    # the typed source so controlled provider adapters exercise the same path.
+    $script:progressPipe = [IO.Pipes.AnonymousPipeClientStream]::new('Out',$env:WINPCINFO_PROGRESS_PIPE)
     $computer = Get-CimInstance -ClassName Win32_ComputerSystem `
         -Property $ComputerSystemProperties -ErrorAction Stop
+    $script:progressPipe.WriteByte(1)
     $processor = @(Get-CimInstance -ClassName Win32_Processor -Property Name -ErrorAction Stop)[0]
-    $operatingSystem = Get-CimInstance -ClassName Win32_OperatingSystem `
+    $script:progressPipe.WriteByte(2)
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem `
         -Property OperatingSystemSKU, BuildNumber -ErrorAction Stop
+    $script:progressPipe.WriteByte(3)
     [pscustomobject]@{
         computer = $computer
         device = [ordered]@{
@@ -701,8 +801,8 @@ function Get-BaseDeviceActualPayload {
             model = if ($null -eq $computer.Model) { $null } else { [string] $computer.Model }
             processorName = if ($null -eq $processor.Name) { $null } else { [string] $processor.Name }
             memoryBytes = if ($null -eq $computer.TotalPhysicalMemory) { $null } else { [long] $computer.TotalPhysicalMemory }
-            operatingSystemSku = if ($null -eq $operatingSystem.OperatingSystemSKU) { $null } else { [int] $operatingSystem.OperatingSystemSKU }
-            build = if ($null -eq $operatingSystem.BuildNumber) { $null } else { [string] $operatingSystem.BuildNumber }
+            operatingSystemSku = if ($null -eq $os.OperatingSystemSKU) { $null } else { [int] $os.OperatingSystemSKU }
+            build = if ($null -eq $os.BuildNumber) { $null } else { [string] $os.BuildNumber }
             architecture = [string] [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
             sourceLocale = [System.Globalization.CultureInfo]::CurrentUICulture.Name
         }
@@ -729,23 +829,23 @@ function Set-SyntheticBaseDeviceScenario {
     if ($Scenario -eq 'NonEnglish') { $Device.sourceLocale = 'fr-FR' }
 }
 if ($Operation -eq 'Success') {
-    [System.Console]::Out.Write('{"displayName":"WIN-PCInfo synthétique 日本語 العربية"}')
-    [System.Console]::Error.Write('synthetic collector diagnostic')
+    [Console]::Out.Write('{"displayName":"WIN-PCInfo synthétique 日本語 العربية"}')
+    [Console]::Error.Write('synthetic collector diagnostic')
+    exit 0
+}
+if ($Operation -in 'ContextMalformed','DeviceMalformed') {
+    [Console]::Out.Write('{not-json')
+    exit 0
+}
+if ($Operation -in 'ContextOversize','DeviceOversize') {
+    [Console]::Out.Write(('X' * 70000))
+    exit 0
+}
+if ($Operation -in 'ContextUnavailable','DeviceUnavailable') {
+    [Console]::Out.Write('{"availability":"Unavailable"}')
     exit 0
 }
 if ($Operation -like 'Context*') {
-    if ($Operation -eq 'ContextMalformed') {
-        [System.Console]::Out.Write('{not-json')
-        exit 0
-    }
-    if ($Operation -eq 'ContextOversize') {
-        [System.Console]::Out.Write(('X' * 70000))
-        exit 0
-    }
-    if ($Operation -eq 'ContextUnavailable') {
-        [System.Console]::Out.Write('{"availability":"Unavailable"}')
-        exit 0
-    }
     if ($Operation -eq 'ContextActual') {
         # Every Windows query below names an exact property projection. This is
         # especially important for SoftwareLicensingProduct: that provider also
@@ -771,6 +871,7 @@ if ($Operation -like 'Context*') {
             elseif ($statusCodes.Count -eq $licenseRows.Count -and $statusCodes.Count -gt 0) { $activationStatus = [int] $statusCodes[0] }
         }
         catch { $activationAvailability = Get-DeviceSourceAccessState -Failure $_ }
+        $script:progressPipe.WriteByte(4)
 
         $chassisAvailability = 'Available'
         $chassisTypeCodes = $null
@@ -788,6 +889,7 @@ if ($Operation -like 'Context*') {
             }
         }
         catch { $chassisAvailability = Get-DeviceSourceAccessState -Failure $_ }
+        $script:progressPipe.WriteByte(5)
 
         $batteryAvailability = 'Available'
         $batteryPresent = $null
@@ -822,6 +924,7 @@ if ($Operation -like 'Context*') {
             }
         }
         catch { $batteryAvailability = Get-DeviceSourceAccessState -Failure $_ }
+        $script:progressPipe.WriteByte(6)
 
         $device = $base.device
         $device['activationStatus'] = $activationStatus
@@ -835,7 +938,7 @@ if ($Operation -like 'Context*') {
         $device['batteryStatus'] = $batteryStatus
         $device['batteryChargePercent'] = $batteryChargePercent
         $device['batteryRuntimeMinutes'] = $batteryRuntimeMinutes
-        [System.Console]::Out.Write(($device | ConvertTo-Json -Compress))
+        [Console]::Out.Write(($device | ConvertTo-Json -Compress))
         exit 0
     }
     $device = New-SyntheticBaseDevicePayload -Model 'Model-49'
@@ -879,22 +982,10 @@ if ($Operation -like 'Context*') {
         $blockedName = 'partial' + 'Product' + 'Key'
         $device[$blockedName] = 'synthetic-prohibited-marker'
     }
-    [System.Console]::Out.Write(($device | ConvertTo-Json -Compress))
+    [Console]::Out.Write(($device | ConvertTo-Json -Compress))
     exit 0
 }
 if ($Operation -like 'Device*') {
-    if ($Operation -eq 'DeviceMalformed') {
-        [System.Console]::Out.Write('{not-json')
-        exit 0
-    }
-    if ($Operation -eq 'DeviceOversize') {
-        [System.Console]::Out.Write(('X' * 70000))
-        exit 0
-    }
-    if ($Operation -eq 'DeviceUnavailable') {
-        [System.Console]::Out.Write('{"availability":"Unavailable"}')
-        exit 0
-    }
     if ($Operation -eq 'DeviceActual') {
         # These are projection queries, not broad object dumps. Explicit
         # property lists prevent a future provider from silently widening the
@@ -903,22 +994,22 @@ if ($Operation -like 'Device*') {
         $device = (Get-BaseDeviceActualPayload -ComputerSystemProperties @(
             'Manufacturer','Model','TotalPhysicalMemory'
         )).device
-        [System.Console]::Out.Write(($device | ConvertTo-Json -Compress))
+        [Console]::Out.Write(($device | ConvertTo-Json -Compress))
         exit 0
     }
     $device = New-SyntheticBaseDevicePayload -Model 'Model-48'
     Set-SyntheticBaseDeviceScenario -Device $device `
         -Scenario $Operation.Substring('Device'.Length)
-    [System.Console]::Out.Write(($device | ConvertTo-Json -Compress))
+    [Console]::Out.Write(($device | ConvertTo-Json -Compress))
     exit 0
 }
 if ($Operation -eq 'ExcessOutput') {
-    [System.Console]::Out.Write(('O' * 8192))
-    [System.Console]::Error.Write(('E' * 6144))
+    [Console]::Out.Write(('O' * 8192))
+    [Console]::Error.Write(('E' * 6144))
     exit 0
 }
 if ($Operation -eq 'Timeout') {
-    [System.Threading.Thread]::Sleep(30000)
+    [Threading.Thread]::Sleep(30000)
     exit 0
 }
 if ($Operation -eq 'CooperativeCancel') {
@@ -934,7 +1025,7 @@ if ($Operation -eq 'CooperativeCancel') {
     exit 75
 }
 if ($Operation -eq 'HardCancel') {
-    [System.Threading.Thread]::Sleep(30000)
+    [Threading.Thread]::Sleep(30000)
     exit 0
 }
 if ($Operation -eq 'ChildProcess') {
@@ -950,8 +1041,8 @@ if ($Operation -eq 'ChildProcess') {
     $childInfo.Environment['WINPCINFO_OPERATION_MODE'] = 'ChildLeaf'
     $child = [System.Diagnostics.Process]::Start($childInfo)
     try {
-        [System.Threading.Thread]::Sleep(300)
-        [System.Console]::Out.Write('{"displayName":"WIN-PCInfo synthétique 日本語 العربية"}')
+        [Threading.Thread]::Sleep(300)
+        [Console]::Out.Write('{"displayName":"WIN-PCInfo synthétique 日本語 العربية"}')
     }
     finally {
         $child.Dispose()
@@ -959,7 +1050,7 @@ if ($Operation -eq 'ChildProcess') {
     exit 0
 }
 if ($Operation -eq 'ChildLeaf') {
-    [System.Threading.Thread]::Sleep(30000)
+    [Threading.Thread]::Sleep(30000)
     exit 0
 }
 exit 64
@@ -1381,7 +1472,7 @@ function Invoke-ApprovedCollectorProcess {
         # parent environment. This prevents tokens, credentials, proxy values,
         # module paths, or attacker-controlled variables from leaking into an
         # otherwise approved collector. Only names required by Windows/.NET and
-        # the supervisor's own cancellation protocol are admitted and bounded.
+        # the supervisor's own cancellation and progress protocols are admitted.
         $environment = [System.Collections.Generic.Dictionary[string,string]]::new(
             [System.StringComparer]::OrdinalIgnoreCase
         )
@@ -1391,6 +1482,9 @@ function Invoke-ApprovedCollectorProcess {
                 'CancellationEventName' { $cancellationEventName }
                 'OperationMode' { $operationMode }
                 'EncodedPayload' { $encodedPayload }
+                # A non-secret numeric placeholder reserves the catalog slot.
+                # NativeRunner replaces it only after creating its private pipe.
+                'SupervisorWriteHandle' { '0' }
                 default { '' }
             }
             $environment[[string] $variablePolicy.name] = $value
@@ -1410,8 +1504,19 @@ function Invoke-ApprovedCollectorProcess {
             $fixturePolicy.PSObject.Properties['deadlineMilliseconds']) {
             [int] $fixturePolicy.deadlineMilliseconds
         }
+        elseif ($DeviceReadinessScenario) {
+            # Scenario-only payloads never invoke a provider. Keep their
+            # short synthetic probe budget independent of the live policy.
+            5000
+        }
         else {
             [int] $operationPolicy.deadlineMilliseconds
+        }
+        $checkpointCount = if ($operationMode -in 'DeviceActual','ContextActual') {
+            [int] $operationPolicy.checkpointCount
+        } else {
+            $null = $environment.Remove('WINPCINFO_PROGRESS_PIPE')
+            0
         }
         $native = [WinPCInfo.ProcessSupervisor.NativeRunner]::Run(
             $approvedExecutable, $arguments, $workingDirectory, $environment,
@@ -1419,7 +1524,8 @@ function Invoke-ApprovedCollectorProcess {
             $CancellationToken, $cancellationEvent,
             [int] $operationPolicy.cancellationGraceMilliseconds,
             [int] $operationPolicy.terminationVerificationMilliseconds,
-            ($null -ne $fixturePolicy -and $fixturePolicy.fault -eq 'JobAssignmentIncompatible')
+            ($null -ne $fixturePolicy -and $fixturePolicy.fault -eq 'JobAssignmentIncompatible'),
+            $checkpointCount, (Get-CollectorActivityState)
         )
         $nativeReasonCode = Get-NativeSupervisorReasonCode -NativeResult $native
         if ($native.Started -and -not $native.CompleteOwnedTreeAbsent) {

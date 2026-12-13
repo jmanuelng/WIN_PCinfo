@@ -12,7 +12,7 @@ Registry values do not expose a trustworthy last-applied timestamp through the a
 
 ## Sources and bounds
 
-The frozen operation is `observe-effective-policy`. It runs once in the already-approved Administrator worker, offline, for at most five seconds, with a 16 KiB result ceiling. It may not prompt again, install or download a tool, invoke a caller command, write policy, refresh policy, or open a network connection.
+The frozen operation is `observe-effective-policy`. It runs once in the already-approved Administrator worker, offline, with five minutes of inactivity allowed by the privileged plan, with a 16 KiB result ceiling. It may not prompt again, install or download a tool, invoke a caller command, write policy, refresh policy, or open a network connection.
 
 The locale-neutral structured source catalog is:
 

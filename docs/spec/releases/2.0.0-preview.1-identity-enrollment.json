@@ -26,7 +26,7 @@
       "maySelfElevate": false,
       "writesAllowed": false,
       "maximumAttempts": 1,
-      "deadlineMilliseconds": 5000,
+      "deadlineMilliseconds": 300000,
       "resultMaximumUtf8Bytes": 8192,
       "cleanup": "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent"
     },
@@ -46,7 +46,7 @@
       "maySelfElevate": false,
       "writesAllowed": false,
       "maximumAttempts": 1,
-      "deadlineMilliseconds": 5000,
+      "deadlineMilliseconds": 300000,
       "resultMaximumUtf8Bytes": 4096,
       "cleanup": "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent"
     },
@@ -66,7 +66,7 @@
       "maySelfElevate": false,
       "writesAllowed": false,
       "maximumAttempts": 1,
-      "deadlineMilliseconds": 5000,
+      "deadlineMilliseconds": 300000,
       "resultMaximumUtf8Bytes": 8192,
       "cleanup": "CoordinatorOwnedJobObjectTaskPipeAndWorkerVerifiedAbsent"
     }
@@ -115,7 +115,7 @@
       "dependencies": ["WIN-PCInfo Process Supervisor"],
       "mayPrompt": false, "mayInstall": false, "mayDownload": false,
       "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-      "deadlineMilliseconds": 2000, "maximumInputObservations": 3,
+      "deadlineMilliseconds": 300000, "maximumInputObservations": 3,
       "maximumOutputFindings": 1, "cleanup": "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent",
       "missingEvidenceOutcome": "Indeterminate"
     },
@@ -131,7 +131,7 @@
       "dependencies": ["WIN-PCInfo Process Supervisor"],
       "mayPrompt": false, "mayInstall": false, "mayDownload": false,
       "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-      "deadlineMilliseconds": 2000, "maximumInputObservations": 5,
+      "deadlineMilliseconds": 300000, "maximumInputObservations": 5,
       "maximumOutputFindings": 1, "cleanup": "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent",
       "missingEvidenceOutcome": "Indeterminate"
     },
@@ -147,7 +147,7 @@
       "dependencies": ["WIN-PCInfo Process Supervisor"],
       "mayPrompt": false, "mayInstall": false, "mayDownload": false,
       "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-      "deadlineMilliseconds": 2000, "maximumInputObservations": 3,
+      "deadlineMilliseconds": 300000, "maximumInputObservations": 3,
       "maximumOutputFindings": 1, "cleanup": "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent",
       "missingEvidenceOutcome": "Indeterminate"
     }

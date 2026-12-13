@@ -388,6 +388,7 @@ foreach($purpose in $purposes){
   if($failedStoreReason -and $state -ne 'Constrained'){if($successfulStores -gt 0){$state='Partial';$reason='CERTIFICATE.STORE_ACCESS_PARTIAL'}else{$state=$failedStoreState;$reason=$failedStoreReason}}
   $ordered=@($selected|Sort-Object certificateId)
   foreach($candidate in $ordered){$candidates.Add($candidate)};$states.Add((Scope $purpose.scopeId $state $reason))
+  if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint $states.Count }
 }
 $payload=[pscustomobject][ordered]@{sourceLocale='und';processRelationship='SameUser';observedExecutionContext='StandardUser';deviceContext='Unknown';scopeStates=@($states);candidates=@($candidates);privateMaterialAccessed=$false;storeChanged=$false}
 [Console]::Out.Write(($payload|ConvertTo-Json -Compress -Depth 8))
@@ -417,14 +418,14 @@ function Test-CertificateTrustExecutableSignature {
 function Invoke-BoundedCertificateTrustSnapshot {
     param([Parameter(Mandatory)]$Policy,[Parameter(Mandatory)][string]$AssessmentUserSid)
     Initialize-ProcessSupervisorNativeType
-    $collector=$Policy.collector;$terminationMilliseconds=[Math]::Min(1000,[Math]::Max(1,[Math]::Floor([int]$collector.deadlineMilliseconds/4)));$activeMilliseconds=[Math]::Max(1,[int]$collector.deadlineMilliseconds-$terminationMilliseconds)
+    $collector=$Policy.collector;$terminationMilliseconds=[Math]::Min(1000,[Math]::Max(1,[Math]::Floor([int]$collector.deadlineMilliseconds/4)));$activeMilliseconds=[int]$collector.deadlineMilliseconds
     $started=[DateTimeOffset]::UtcNow;$executable=[IO.Path]::GetFullPath((Join-Path $PSHOME 'pwsh.exe'))
     if(-not [IO.File]::Exists($executable) -or -not [string]::Equals($executable,[Environment]::ProcessPath,[StringComparison]::OrdinalIgnoreCase) -or -not (Test-CertificateTrustExecutableSignature -LiteralPath $executable)){return [pscustomobject]@{succeeded=$false;payload=$null;reasonCode='CERTIFICATE.BOUNDARY_UNAVAILABLE';startedAt=$started;completedAt=[DateTimeOffset]::UtcNow}}
     $environment=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase);$environment['SystemRoot']=[Environment]::GetFolderPath('Windows');$environment['WINPCINFO_CERTIFICATE_ASSESSMENT_SID']=$AssessmentUserSid;$environment['WINPCINFO_CERTIFICATE_MAXIMUM']=[string]$collector.maximumCertificatesPerPurpose;$environment['POWERSHELL_TELEMETRY_OPTOUT']='1';$environment['POWERSHELL_UPDATECHECK']='Off';$environment['POWERSHELL_DIAGNOSTICS_OPTOUT']='1';$environment['DOTNET_CLI_TELEMETRY_OPTOUT']='1'
-    $encoded=ConvertTo-CertificateTrustEncodedCommand -Source (Get-CertificateTrustLiveSource -Policy $Policy);$eventName="Local\WINPCInfo-CertificateTrust-$([Guid]::NewGuid().ToString('N'))";$created=$false;$event=$null
+    $encoded=ConvertTo-CertificateTrustEncodedCommand -Source ((Get-CollectorCheckpointSource) + [Environment]::NewLine + (Get-CertificateTrustLiveSource -Policy $Policy));$eventName="Local\WINPCInfo-CertificateTrust-$([Guid]::NewGuid().ToString('N'))";$created=$false;$event=$null
     try{
         $event=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$eventName,[ref]$created);if(-not $created){throw 'Event ownership failed.'}
-        $native=[WinPCInfo.ProcessSupervisor.NativeRunner]::Run($executable,@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded),$PSHOME,$environment,$activeMilliseconds,[int]$collector.resultMaximumUtf8Bytes,4096,(Get-AssessmentCancellationToken),$event,1,$terminationMilliseconds,$false)
+        $native=[WinPCInfo.ProcessSupervisor.NativeRunner]::Run($executable,@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded),$PSHOME,$environment,$activeMilliseconds,[int]$collector.resultMaximumUtf8Bytes,4096,(Get-AssessmentCancellationToken),$event,1,$terminationMilliseconds,$false, 6, (Get-CollectorActivityState))
         if($native.Started -and -not $native.CompleteOwnedTreeAbsent){$exception=[InvalidOperationException]::new('The Certificate Trust worker tree could not be proved absent.');$exception.Data['ReasonCode']='CERTIFICATE.COLLECTOR_CLEANUP_INCOMPLETE';throw $exception}
         if(-not $native.Started -or $native.FailureStage -ne [WinPCInfo.ProcessSupervisor.NativeFailureStage]::None -or $native.ExitCode -ne 0 -or $native.StandardOutputExceeded -or $native.StandardErrorBytes -ne 0){$reason=Get-NativeSupervisorReasonCode -NativeResult $native;if(-not $reason){$reason='CERTIFICATE.SOURCE_FAILED'};return [pscustomobject]@{succeeded=$false;payload=$null;reasonCode=$reason;startedAt=$started;completedAt=[DateTimeOffset]::UtcNow}}
         $json=[Text.UTF8Encoding]::new($false,$true).GetString($native.StandardOutput);$payload=$json|ConvertFrom-Json -Depth 8 -ErrorAction Stop

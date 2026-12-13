@@ -99,6 +99,67 @@ try {
         # Presentation-only injection in the synthetic host. Never request a
         # live worker or make a decision on behalf of an operator.
         $notify=$window.GetType().GetMethod('OnUpdate',[Reflection.BindingFlags]'NonPublic,Instance')
+        # Presentation only. Use the actual admission filter, then simulate
+        # elapsed time between milestones without starting an assessment.
+        $flags=[Reflection.BindingFlags]'NonPublic,Instance'
+        $progressType=$assembly.GetType('WinPCInfo.AssessmentProgress',$true)
+        $progress=[Activator]::CreateInstance($progressType,$true)
+        $advance=$progressType.GetMethod('Advance',$flags)
+        foreach ($sample in @(
+            ,@('Preparing',0,$true)
+            ,@('Preparing',0,$false)
+            ,@('WorkerLaunch',0,$true)
+            ,@('WorkerConnect',0,$true)
+            ,@('WorkerLaunch',4,$false)
+            ,@('WorkerChecks',0,$true)
+            ,@('WorkerChecks',1,$true)
+            ,@('WorkerChecks',1,$false)
+            ,@('WorkerChecks',0,$false)
+            ,@('WorkerChecks',-1,$false)
+            ,@('Other',10,$false)
+            ,@('WorkerSystem',0,$true)
+            ,@('WorkerSystem',1,$false)
+            ,@('WorkerSystem',2,$true)
+        )) {
+            $admitted=$advance.Invoke($progress,@([string]$sample[0],[long]$sample[1]))
+            if ($admitted -ne $sample[2]) { throw "Incorrect milestone admission $sample" }
+        }
+        $go=$window.GetType().GetMethod('Go',$flags)
+        $page=$go.GetParameters()[0].ParameterType
+        $window.GetType().GetField('localOnly',$flags).SetValue($window,$true)
+        $window.GetType().GetField('reportSpanish',$flags).SetValue($window,[bool]$Spanish)
+        $null=$go.Invoke($window,@([Enum]::Parse($page,'Running')))
+        $last=$window.GetType().GetField('lastAdvance',$flags)
+        $refresh=$window.GetType().GetMethod('ShowProgress',$flags)
+        $step=[WinPCInfo.EngineUpdate]::new('Progress','WorkerSystem',-1,'',$false,'')
+        $null=$notify.Invoke($window,@($step))
+        foreach ($seconds in 59,60,179,180,299) {
+            $null=$refresh.Invoke($window,@([TimeSpan]::FromSeconds($seconds)))
+            $notice=$window.FindName('IdleNotice')
+            if ($seconds -lt 60) {
+                if ($notice.Visibility -ne 'Collapsed') { throw 'Premature idle warning' }
+            } elseif ($notice.Visibility -ne 'Visible' -or !$notice.Text) {
+                throw 'Missing slow activity notice'
+            } elseif (($seconds -ge 180) -ne $notice.Text.Contains($window.FindName('CancelRun').GetValue([Windows.Automation.AutomationProperties]::NameProperty))) {
+                throw 'Wrong inactivity guidance'
+            }
+        }
+        Save-ConsoleScreen 'NoProgress'
+        # The presentation fixture never starts the run stopwatch. Offset the
+        # last activity time while exercising the real cancellation navigation.
+        $last.SetValue($window,[TimeSpan]::FromMinutes(-3))
+        Click-ConsoleButton CancelRun
+        if (!$window.FindName('ConfirmCancel') -or $window.FindName('IdleNotice').Visibility -ne 'Collapsed') {
+            throw 'Idle warning interfered with cancellation review'
+        }
+        Click-ConsoleButton KeepRunning
+        if ($window.FindName('IdleNotice').Visibility -ne 'Visible') { throw 'Navigation reset idle time' }
+        $step.GetType().GetProperty('Milestone').SetValue($step,3L)
+        if (!$advance.Invoke($progress,@($step.Message,$step.Milestone))) { throw 'New milestone not delivered' }
+        $null=$notify.Invoke($window,@($step))
+        if ($window.FindName('IdleNotice').Visibility -ne 'Collapsed' -or
+            $window.FindName('Log').Text.Contains([Environment]::NewLine)) { throw 'Milestone did not clear warning in place' }
+        'PASS: forward progress, duplicate rejection and minute-based inactivity notices without running a worker.'
         foreach ($stage in 'WorkerConnect','WorkerHandshake','WorkerChecks') {
             $fault=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment FIRMWARE.PRIVILEGE_TIMED_OUT $stage L123", -1,'',$false,'')
             $null=$notify.Invoke($window,@($fault))

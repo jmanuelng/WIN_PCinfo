@@ -17,7 +17,7 @@ foreach ($flag in @('mayPrompt','mayInstall','mayDownload','maySelfElevate','wri
     Assert-Equal $false $policy.collector.$flag "collector authority flag $flag remains frozen false"
 }
 Assert-Equal 1 $policy.collector.maximumAttempts 'the collector has one finite attempt'
-Assert-Equal 30000 $policy.collector.deadlineMilliseconds 'the collector has a finite thirty-second deadline'
+Assert-Equal 300000 $policy.collector.deadlineMilliseconds 'the collector has a five-minute inactivity limit'
 Assert-Equal 8 $policy.collector.maximumCertificatesPerPurpose `
     'each purpose has a finite candidate ceiling'
 Assert-Equal 'CoordinatorOwnedJobObjectWorkerAndStoresClosedVerifiedAbsent' $policy.collector.cleanup `

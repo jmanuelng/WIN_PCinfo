@@ -66,6 +66,19 @@ Assert-CatalogEqual 'op:device.windows-context.collect' $contextOperation.operat
     'the expanded context operation is stable and distinct from the prior readiness scope'
 Assert-CatalogEqual 16384 $contextOperation.standardOutputMaximumBytes `
     'the expanded structured payload retains an explicit finite stdout bound'
+Assert-CatalogEqual 4 $catalog.collectors[0].environment.variables.Count `
+    'the synthetic probe has no progress channel'
+foreach ($collector in $catalog.collectors[1..2]) {
+    Assert-CatalogEqual 300000 $collector.operations[0].deadlineMilliseconds `
+        'live device providers have five minutes of inactivity before timeout'
+    Assert-CatalogEqual 'SupervisorWriteHandle' $collector.environment.variables[4].valueSource `
+        'only the supervisor can supply the anonymous progress pipe'
+}
+Assert-CatalogEqual 3 $deviceOperation.checkpointCount 'base device queries have three completion signals'
+Assert-CatalogEqual 6 $contextOperation.checkpointCount 'the extended operation has six completion signals'
+$invalidCatalog = $catalogJson.Replace('"checkpointCount": 6', '"checkpointCount": 7')
+Assert-CatalogEqual $false (Test-Json -Json $invalidCatalog -SchemaFile $schemaPath -ErrorAction SilentlyContinue) `
+    'unreviewed checkpoint counts are rejected by the release schema'
 Assert-CatalogEqual 30000 $catalog.limits.maximumArgumentUtf8Bytes `
     'the compact encoded payload remains below the Windows process-launch boundary'
 if ($catalog.collectors[0].payload.sha256 -notmatch '^[0-9a-f]{64}$') {

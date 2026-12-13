@@ -20,7 +20,7 @@
     "maySelfElevate": false,
     "writesAllowed": false,
     "maximumAttempts": 1,
-    "deadlineMilliseconds": 30000,
+    "deadlineMilliseconds": 300000,
     "resultSerialization": "Utf8Json",
     "resultMaximumUtf8Bytes": 262144,
     "resultBoundDerivation": {

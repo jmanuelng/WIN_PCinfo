@@ -38,7 +38,7 @@ foreach ($collector in @($policy.collectors)) {
     Assert-Equal $false ([bool]$collector.maySelfElevate) 'collection cannot self-elevate'
     Assert-Equal $false ([bool]$collector.writesAllowed) 'collection cannot modify join or enrollment state'
     Assert-Equal 1 ([int]$collector.maximumAttempts) 'collection does not retry identity sources'
-    Assert-Equal 5000 ([int]$collector.deadlineMilliseconds) 'every source attempt has a finite deadline'
+    Assert-Equal 300000 ([int]$collector.deadlineMilliseconds) 'every source attempt has a finite deadline'
 }
 foreach ($collector in @($policy.collectors | Select-Object -First 2)) {
     Assert-Equal 'ActiveMicrosoftSignedPowerShellHost' ([string]$collector.executable) `
@@ -72,7 +72,7 @@ foreach ($rule in @($policy.rules)) {
         'rules evaluate only bounded inputs projected from the admitted canonical record'
     Assert-Equal 'ActiveMicrosoftSignedPowerShellHost' ([string]$rule.executable) `
         'a hung release rule has an owned process termination boundary'
-    Assert-Equal 2000 ([int]$rule.deadlineMilliseconds) `
+    Assert-Equal 300000 ([int]$rule.deadlineMilliseconds) `
         'each rule has enough bounded startup and termination time'
     Assert-Equal 'Indeterminate' ([string]$rule.missingEvidenceOutcome) `
         'missing identity evidence cannot become a negative conclusion'

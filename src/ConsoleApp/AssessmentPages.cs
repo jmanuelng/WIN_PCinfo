@@ -205,11 +205,30 @@ public partial class MainWindow
         _ => T("Assessment in progress", "Evaluación en curso")
     };
 
-    private void UpdateProgress()
+    private void UpdateProgress() => ShowProgress(duration.Elapsed);
+
+    private void ShowProgress(TimeSpan elapsed)
     {
         if (FindName("Activity") is not TextBlock activity) return;
         activity.Text = PhaseLabel(page == Page.Cancelling ? "Cancelling" : phase);
-        ((TextBlock)FindName("Elapsed")).Text = T("Elapsed ", "Tiempo ") + duration.Elapsed.ToString(@"hh\:mm\:ss");
+        ((TextBlock)FindName("Elapsed")).Text = T("Elapsed ", "Tiempo ") + elapsed.ToString(@"hh\:mm\:ss");
+        var idle = elapsed - lastAdvance;
+        var notice = (TextBlock)FindName("IdleNotice");
+        string message = page != Page.Running || idle.TotalMinutes < 1 ? ""
+            : phase == "WorkerLaunch" && !engine.IsDemo && !elevatedLaunch
+                ? T("Check for a Windows permission prompt. Take the time you need to review it.",
+                    "Busca la solicitud de permisos de Windows. Tómate el tiempo necesario para revisarla.")
+            : idle.TotalMinutes < 3
+                ? T("Taking longer than expected. No new progress reported in the last minute.",
+                    "Esto está tardando más de lo esperado. No hay avances registrados en el último minuto.")
+            : T("No new progress reported for at least three minutes. Keep waiting or select Cancel assessment. You’ll be asked to confirm before stopping.",
+                "No hay avances registrados desde hace al menos tres minutos. Puedes esperar o seleccionar Cancelar evaluación. Se te pedirá confirmación antes de detenerla.");
+        if (notice.Text != message)
+        {
+            notice.Text = message;
+            notice.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            System.Windows.Automation.AutomationProperties.SetName(notice, message);
+        }
         var progress = (ProgressBar)FindName("Progress");
         progress.IsIndeterminate = percent < 0 || page == Page.Cancelling;
         progress.Value = Math.Clamp(percent, 0, 100);
@@ -232,11 +251,15 @@ public partial class MainWindow
         DockPanel.SetDock(elapsed, Dock.Right);
         var bar = Identify(new ProgressBar { Height = 8, Margin = new Thickness(0, 16, 0, 14), Foreground = Accent, BorderThickness = new Thickness(0) },
             "Progress", T("Progress", "Progreso"));
+        var notice = Identify(Label("", 14, Amber, true), "IdleNotice", "");
+        notice.Margin = new Thickness(0, 0, 0, 14);
+        notice.Visibility = Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(notice, System.Windows.Automation.AutomationLiveSetting.Polite);
         var log = Identify(Label("", 14, Muted), "Log", T("Activity", "Actividad"));
         log.Margin = new Thickness(22, 9, 0, 0);
         PageContent.Children.Add(Frame(new StackPanel { Children =
         {
-            new DockPanel { Children = { elapsed, status } }, bar,
+            new DockPanel { Children = { elapsed, status } }, bar, notice,
             new Expander { Header = T("Activity log", "Registro de actividad"), Content = log }
         } }, padding: 18));
         UpdateProgress();

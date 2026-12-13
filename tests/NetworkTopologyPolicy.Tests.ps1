@@ -18,7 +18,7 @@ Assert-Equal 9 @($policy.localScopes).Count `
     'all local typed source scopes are closed before approval'
 Assert-Equal 3 @($policy.networkDependentScopes).Count `
     'Local Only explicitly accounts for every deferred network-dependent scope'
-Assert-Equal 30000 $policy.collector.deadlineMilliseconds `
+Assert-Equal 300000 $policy.collector.deadlineMilliseconds `
     'the local collector has an evidence-based finite cold-provider deadline'
 Assert-Equal 'Utf8Json' $policy.collector.resultSerialization `
     'the release freezes the compact worker transport before collection'

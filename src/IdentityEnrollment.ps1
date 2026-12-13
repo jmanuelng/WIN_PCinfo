@@ -638,7 +638,7 @@ function Invoke-BoundedIdentityNativeSnapshot {
     $maximumMilliseconds = [int]$collector.deadlineMilliseconds
     $terminationMilliseconds = [Math]::Min(1000, [Math]::Max(1,
         [Math]::Floor($maximumMilliseconds / 4)))
-    $activeMilliseconds = [Math]::Max(1, $maximumMilliseconds - $terminationMilliseconds)
+    $activeMilliseconds = $maximumMilliseconds
     $initializerBytes = [Text.UTF8Encoding]::new($false).GetBytes(
         ${function:Initialize-IdentityEnrollmentNativeSource}.ToString()
     )
@@ -653,11 +653,13 @@ try {
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $source=$utf8.GetString([Convert]::FromBase64String($env:WINPCINFO_IDENTITY_NATIVE_SOURCE))
     & ([scriptblock]::Create($source))
+    if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 1 }
     $snapshot=[WinPCInfo.IdentityEnrollment.NativeSources]::Read($env:WINPCINFO_IDENTITY_NATIVE_MODE)
     $xml=[Management.Automation.PSSerializer]::Serialize($snapshot,5)
     [Console]::Out.Write([Convert]::ToBase64String($utf8.GetBytes($xml)))
 } catch { [Console]::Error.Write('Identity native source failed.'); exit 1 }
 '@
+    $childScript = ((Get-CollectorCheckpointSource) + [Environment]::NewLine + $childScript)
     $encodedChild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
     $attemptStartedAt=[DateTimeOffset]::UtcNow
     $executable = [IO.Path]::GetFullPath((Join-Path $PSHOME 'pwsh.exe'))
@@ -684,7 +686,7 @@ try {
         $native=[WinPCInfo.ProcessSupervisor.NativeRunner]::Run(
             $executable,@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encodedChild),
             $PSHOME,$environment,$activeMilliseconds,[int]$collector.resultMaximumUtf8Bytes,4096,
-            (Get-AssessmentCancellationToken),$event,1,$terminationMilliseconds,$false
+            (Get-AssessmentCancellationToken),$event,1,$terminationMilliseconds,$false, 1, (Get-CollectorActivityState)
         )
         if(-not $native.Started -or -not [bool]$native.CompleteOwnedTreeAbsent -or
             $native.FailureStage -ne [WinPCInfo.ProcessSupervisor.NativeFailureStage]::None -or
@@ -1170,7 +1172,8 @@ function Invoke-IdentityEnrollmentRuleEvaluation {
     $maximumMilliseconds=[int]$Rule.deadlineMilliseconds
     $terminationMilliseconds=[Math]::Min(500,[Math]::Max(1,
         [Math]::Floor($maximumMilliseconds/4)))
-    $activeMilliseconds=[Math]::Max(1,$maximumMilliseconds-$terminationMilliseconds)
+    # A single bounded evaluator produces one validated result. No heartbeat.
+    $activeMilliseconds = if ($SimulateUncooperativeRule) { 2000 } else { $maximumMilliseconds }
     $inputBytes=[Text.UTF8Encoding]::new($false).GetBytes(
         [Management.Automation.PSSerializer]::Serialize($Inputs,5)
     )
@@ -1236,7 +1239,7 @@ try {
         $native=[WinPCInfo.ProcessSupervisor.NativeRunner]::Run(
             $executable,@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encodedChild),
             $PSHOME,$environment,$activeMilliseconds,2048,2048,
-            [Threading.CancellationToken]::None,$event,1,$terminationMilliseconds,$false
+            (Get-AssessmentCancellationToken),$event,1,$terminationMilliseconds,$false
         )
         $nativeFailureReason=Get-IdentityRuleNativeFailureReason -NativeResult $native
         if($nativeFailureReason -eq 'IDENTITY.RULE_CLEANUP_INCOMPLETE'){
@@ -1259,6 +1262,8 @@ try {
             'ExpectedCondition','NeedsAttention','Informational','Indeterminate','NotApplicable')){
             throw "The $($Rule.operationId) Rule Evaluation returned an invalid result."
         }
+        $activity = Get-CollectorActivityState
+        if ($null -ne $activity) { $activity.ConsoleMilestone = 1 + [long]$activity['ConsoleMilestone'] }
         $value
     }finally{if($null -ne $event){$event.Dispose()}}
 }

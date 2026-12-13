@@ -27,15 +27,15 @@
       "prefixItems": [
         { "allOf": [
           { "$ref": "#/$defs/collector" },
-          { "properties": { "collectorId": { "const": "collector:synthetic.windows.os" }, "operations": { "prefixItems": [{ "$ref": "#/$defs/legacyOperation" }] } } }
+          { "properties": { "collectorId": { "const": "collector:synthetic.windows.os" }, "environment": { "properties": { "variables": { "minItems": 4, "maxItems": 4 } } }, "operations": { "prefixItems": [{ "$ref": "#/$defs/legacyOperation" }] } } }
         ] },
         { "allOf": [
           { "$ref": "#/$defs/collector" },
-          { "properties": { "collectorId": { "const": "collector:windows.device-readiness" }, "operations": { "prefixItems": [{ "$ref": "#/$defs/deviceReadinessOperation" }] } } }
+          { "properties": { "collectorId": { "const": "collector:windows.device-readiness" }, "environment": { "properties": { "variables": { "minItems": 5, "maxItems": 5 } } }, "operations": { "prefixItems": [{ "$ref": "#/$defs/deviceReadinessOperation" }] } } }
         ] },
         { "allOf": [
           { "$ref": "#/$defs/collector" },
-          { "properties": { "collectorId": { "const": "collector:windows.device-context" }, "operations": { "prefixItems": [{ "$ref": "#/$defs/deviceContextOperation" }] } } }
+          { "properties": { "collectorId": { "const": "collector:windows.device-context" }, "environment": { "properties": { "variables": { "minItems": 5, "maxItems": 5 } } }, "operations": { "prefixItems": [{ "$ref": "#/$defs/deviceContextOperation" }] } } }
         ] }
       ],
       "items": false
@@ -95,12 +95,13 @@
             "variables": {
               "type": "array",
               "minItems": 4,
-              "maxItems": 4,
+              "maxItems": 5,
               "prefixItems": [
                 { "$ref": "#/$defs/systemRootEnvironment" },
                 { "$ref": "#/$defs/cancellationEventEnvironment" },
                 { "$ref": "#/$defs/operationModeEnvironment" },
-                { "$ref": "#/$defs/encodedPayloadEnvironment" }
+                { "$ref": "#/$defs/encodedPayloadEnvironment" },
+                { "const": { "name": "WINPCINFO_PROGRESS_PIPE", "valueSource": "SupervisorWriteHandle" } }
               ],
               "items": false
             }
@@ -160,7 +161,7 @@
     "deviceReadinessOperation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["operationId", "arguments", "deadlineMilliseconds", "standardOutputMaximumBytes", "standardErrorMaximumBytes", "cancellationGraceMilliseconds", "terminationVerificationMilliseconds", "intendedScopeIds", "subjectIds"],
+      "required": ["operationId", "arguments", "deadlineMilliseconds", "checkpointCount", "standardOutputMaximumBytes", "standardErrorMaximumBytes", "cancellationGraceMilliseconds", "terminationVerificationMilliseconds", "intendedScopeIds", "subjectIds"],
       "properties": {
         "operationId": { "const": "op:device.windows-readiness.collect" },
         "arguments": {
@@ -174,7 +175,8 @@
           ],
           "items": false
         },
-        "deadlineMilliseconds": { "type": "integer", "minimum": 100, "maximum": 60000 },
+        "deadlineMilliseconds": { "const": 300000 },
+        "checkpointCount": { "const": 3 },
         "standardOutputMaximumBytes": { "type": "integer", "minimum": 256, "maximum": 65536 },
         "standardErrorMaximumBytes": { "type": "integer", "minimum": 256, "maximum": 65536 },
         "cancellationGraceMilliseconds": { "type": "integer", "minimum": 100, "maximum": 2000 },
@@ -186,7 +188,7 @@
     "deviceContextOperation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["operationId", "arguments", "deadlineMilliseconds", "standardOutputMaximumBytes", "standardErrorMaximumBytes", "cancellationGraceMilliseconds", "terminationVerificationMilliseconds", "intendedScopeIds", "subjectIds"],
+      "required": ["operationId", "arguments", "deadlineMilliseconds", "checkpointCount", "standardOutputMaximumBytes", "standardErrorMaximumBytes", "cancellationGraceMilliseconds", "terminationVerificationMilliseconds", "intendedScopeIds", "subjectIds"],
       "properties": {
         "operationId": { "const": "op:device.windows-context.collect" },
         "arguments": {
@@ -200,7 +202,8 @@
           ],
           "items": false
         },
-        "deadlineMilliseconds": { "const": 5000 },
+        "deadlineMilliseconds": { "const": 300000 },
+        "checkpointCount": { "const": 6 },
         "standardOutputMaximumBytes": { "const": 16384 },
         "standardErrorMaximumBytes": { "const": 4096 },
         "cancellationGraceMilliseconds": { "const": 750 },

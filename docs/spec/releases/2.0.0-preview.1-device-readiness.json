@@ -20,7 +20,7 @@
     "maySelfElevate": false,
     "writesAllowed": false,
     "maximumAttempts": 1,
-    "deadlineMilliseconds": 5000,
+    "deadlineMilliseconds": 300000,
     "standardOutputMaximumBytes": 16384,
     "standardErrorMaximumBytes": 4096,
     "sourceBounds": {

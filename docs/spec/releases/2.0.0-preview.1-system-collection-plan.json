@@ -21,7 +21,7 @@
         "WindowsJobObject"
       ],
       "maximumAttempts": 1,
-      "deadlineMilliseconds": 5000,
+      "deadlineMilliseconds": 300000,
       "maximumResultUtf8Bytes": 8192,
       "cleanup": "CoordinatorOwnedJobObjectTaskAndPipeVerifiedAbsent",
       "source": {
@@ -300,7 +300,7 @@
     "executableFileName": "pwsh.exe",
     "signerCommonName": "Microsoft Corporation",
     "payloadKind": "EncodedReleaseSource",
-    "payloadSha256": "4e854dec2f52e8095e3ca76a119638352c189b5ef108f5a18f02092d23eacc81"
+    "payloadSha256": "a4fddabbedc1efcd79e1e351bad4c1363dcdd84e143bb3733192c0e7b079bc02"
   },
   "channel": {
     "pipeNamePrefix": "WINPCInfo-SystemCollection-v1-",
@@ -321,8 +321,9 @@
     "unownedExecutionAllowed": false
   },
   "deadlines": {
-    "activationMaximumMilliseconds": 5000,
-    "operationMaximumMilliseconds": 5000,
+    "activationMaximumMilliseconds": 300000,
+    "operationMaximumMilliseconds": 300000,
+    "phaseMaximumMilliseconds": 3600000,
     "cancellationGraceMilliseconds": 750,
     "terminationVerificationMilliseconds": 2000,
     "cleanupMaximumMilliseconds": 3000

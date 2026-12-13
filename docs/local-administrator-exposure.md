@@ -4,7 +4,7 @@ WIN-PCInfo now carries one read-only local-administrator slice through the gener
 
 ## What happens after approval
 
-The Preparation Summary freezes `observe-local-administrators` into the existing Privileged Collection Plan. The collector runs in the one approved Administrator worker, is offline, has one five-second attempt and a 16 KiB result ceiling, and remains in the coordinator-owned Job Object. It cannot accept a command, script, executable path, group name, account name, credential, network permission, or mutation request from the caller.
+The Preparation Summary freezes `observe-local-administrators` into the existing Privileged Collection Plan. The collector runs in the one approved Administrator worker, is offline, has one attempt under the privileged plan’s five-minute inactivity window and a 16 KiB result ceiling, and remains in the coordinator-owned Job Object. It cannot accept a command, script, executable path, group name, account name, credential, network permission, or mutation request from the caller.
 
 The worker selects the built-in group by the locale-neutral well-known SID `S-1-5-32-544`. It then calls `NetLocalGroupGetMembers` at level 0, which returns structured member SIDs rather than localized command text. The bound is eight distinct direct entries. Windows error codes become typed `Denied`, `Partial`, `Malformed`, or `Failed` coverage; a gap never becomes an empty group.
 

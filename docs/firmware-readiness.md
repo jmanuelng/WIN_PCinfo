@@ -11,7 +11,7 @@ The collector uses only these Windows interfaces and projections:
 - `Confirm-SecureBootUEFI` for the Secure Boot enabled state; and
 - `Win32_Tpm` for presence, enabled, activated, and specification-version facts.
 
-The projection deliberately excludes BIOS serial numbers, TPM endorsement or storage keys, owner authorization, certificates, credentials, recovery material, and other stable hardware identifiers. Raw provider errors do not cross the privileged channel. The worker has one attempt, a five-second operation deadline, an 8 KiB result ceiling, no arbitrary command or parameter surface, and remains inside the coordinator-owned Job Object and one-use local pipe.
+The projection deliberately excludes BIOS serial numbers, TPM endorsement or storage keys, owner authorization, certificates, credentials, recovery material, and other stable hardware identifiers. Raw provider errors do not cross the privileged channel. The worker has one attempt, a five-minute inactivity window under the privileged plan, an 8 KiB result ceiling, no arbitrary command or parameter surface, and remains inside the coordinator-owned Job Object and one-use local pipe.
 
 ## How to read the result
 

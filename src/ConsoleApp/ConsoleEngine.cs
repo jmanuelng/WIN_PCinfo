@@ -9,7 +9,36 @@ using System.Threading.Tasks;
 
 namespace WinPCInfo;
 
-public sealed record EngineUpdate(string Kind, string Message = "", int Percent = -1, string Package = "", bool Gaps = false, string Binding = "");
+public sealed record EngineUpdate(string Kind, string Message = "", int Percent = -1, string Package = "", bool Gaps = false, string Binding = "")
+{
+    public long Milestone { get; init; }
+}
+
+// Only new work can renew the transport guard and clear the operator warning.
+// Keep the high-water mark across phases, including when updates are coalesced.
+internal sealed class AssessmentProgress
+{
+    internal static readonly TimeSpan TransportSilence = TimeSpan.FromMinutes(45);
+    private int highest;
+    private long completed;
+
+    internal bool Advance(string phase, long milestone)
+    {
+        int rank = phase switch
+        {
+            "Preparing" => 1, "Collecting" => 2, "Privilege" => 3, "WorkerLaunch" => 4,
+            "WorkerConnect" => 5, "WorkerHandshake" => 6, "WorkerChecks" => 7, "WorkerSystem" => 8,
+            "Identity" => 9, "Resources" => 10, "Topology" => 11, "Software" => 12,
+            "Certificates" => 13, "LocalEvidence" or "Services" => 14,
+            "Protecting" => 15, "Verifying" => 16, _ => 0
+        };
+        if (rank == 0 || rank < highest || milestone < 0 ||
+            (rank == highest && milestone <= completed)) return false;
+        highest = rank;
+        completed = Math.Max(completed, milestone);
+        return true;
+    }
+}
 
 public sealed class ConsoleEngine
 {
@@ -25,6 +54,7 @@ public sealed class ConsoleEngine
     public string DefaultFolder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "WIN-PCInfo", "Evaluations");
     private Process? process;
+    private CancellationTokenSource? assessmentDeadline;
     private ReportWindow? viewer;
     private bool busy, opening, inspecting, stopping, cancel, closing;
 
@@ -47,6 +77,8 @@ public sealed class ConsoleEngine
     {
         if (!busy || opening || inspecting || cancel) return;
         cancel = true;
+        // Restore the silence guard even when Windows still owns the permission prompt.
+        assessmentDeadline?.CancelAfter(AssessmentProgress.TransportSilence);
         Send("Cancel");
     }
 
@@ -96,6 +128,8 @@ public sealed class ConsoleEngine
         }
         finally
         {
+            assessmentDeadline?.Dispose();
+            assessmentDeadline = null;
             if (viewer != null) { viewer.Close(); viewer = null; }
             if (process != null)
             {
@@ -187,7 +221,14 @@ public sealed class ConsoleEngine
         else if (!opening) Send("Approve");
         EngineUpdate? terminal = null;
         bool presented = false, viewFailure = false;
-        using var deadline = new CancellationTokenSource(inspecting ? TimeSpan.FromSeconds(45) : TimeSpan.FromMinutes(45));
+        // Inspection and viewing retain their existing limits. During a run
+        // the worker owns check timeouts. This guard detects a silent bridge.
+        using var auxiliaryDeadline = opening || inspecting
+            ? new CancellationTokenSource(inspecting ? TimeSpan.FromSeconds(45) : TimeSpan.FromMinutes(45)) : null;
+        var deadline = auxiliaryDeadline ?? (assessmentDeadline = new CancellationTokenSource(AssessmentProgress.TransportSilence));
+        var progress = new AssessmentProgress();
+        bool mayPrompt = !IsDemo && !opening && !inspecting &&
+            !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         while (await process.StandardOutput.ReadLineAsync(deadline.Token) is string line)
         {
             if (line.Length > 32768 || terminal != null) throw new InvalidDataException();
@@ -203,8 +244,13 @@ public sealed class ConsoleEngine
             }
             switch (item.Kind)
             {
-                case "Progress":
-                    if (!cancel) Updated?.Invoke(item);
+                case "Progress" when !opening:
+                    if (!cancel && progress.Advance(item.Message, item.Milestone))
+                    {
+                        deadline.CancelAfter(mayPrompt && item.Message == "WorkerLaunch"
+                            ? Timeout.InfiniteTimeSpan : AssessmentProgress.TransportSilence);
+                        Updated?.Invoke(item);
+                    }
                     break;
                 case "Opened" when opening && !presented:
                     presented = true;
@@ -249,6 +295,7 @@ public sealed class ConsoleEngine
                     break;
                 default: throw new InvalidDataException();
             }
+            if (terminal != null && !opening) deadline.CancelAfter(TimeSpan.FromSeconds(90));
         }
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
         string error = await errorTask.WaitAsync(TimeSpan.FromSeconds(5));

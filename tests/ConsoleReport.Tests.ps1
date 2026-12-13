@@ -54,6 +54,22 @@ $inputs = @{
 }
 
 
+$prior = @{}
+foreach ($key in $inputs.Keys) {
+    $prior[$key] = $inputs[$key] | ConvertTo-Json -Depth 60 | ConvertFrom-Json -Depth 60 -DateKind String
+}
+foreach ($entry in $prior.IdentityEnrollmentPolicy.collectors) { $entry.deadlineMilliseconds = 5000 }
+foreach ($entry in $prior.IdentityEnrollmentPolicy.rules) { $entry.deadlineMilliseconds = 2000 }
+$prior.ResourceDependenciesPolicy.collector.deadlineMilliseconds = 5000
+$prior.NetworkTopologyPolicy.collector.deadlineMilliseconds = 30000
+$prior.SoftwareInventoryPolicy.collector.deadlineMilliseconds = 10000
+foreach ($entry in $prior.SoftwareInventoryPolicy.rules) { $entry.deadlineMilliseconds = 100 }
+$prior.CertificateTrustPolicy.collector.deadlineMilliseconds = 30000
+$original = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en @prior
+Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $original) 'pre-inactivity release remains readable'
+$changed = [Text.Encoding]::UTF8.GetBytes([Text.Encoding]::UTF8.GetString($original).Replace('</body>', 'changed</body>'))
+Assert-Equal $false (Test-ConsoleReportBinding $baseRecord $changed) 'historical report still requires the complete original projection'
+
 $networkPolicy = $inputs.MicrosoftConnectivityPolicy
 foreach ($mode in 'LocalOnly','MicrosoftConnectivityEnabled') {
     # The collector's actual fixture output provides the network facts. This

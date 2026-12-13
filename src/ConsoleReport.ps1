@@ -189,6 +189,20 @@ function Test-ConsoleReportBinding {
             MicrosoftConnectivityPolicy = Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand $convert
         }
         $expected = New-DeviceReadinessReportBytes -Record $Record -ConsoleReportLanguage $Language @inputs
+        try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
+        finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
+
+        # The render digest includes offline timings. Reconstruct the previous
+        # signed definitions only on these fresh, view-only policy copies.
+        # Require the entire historical projection to match byte for byte.
+        foreach ($collector in $inputs.IdentityEnrollmentPolicy.collectors) { $collector.deadlineMilliseconds = 5000 }
+        foreach ($rule in $inputs.IdentityEnrollmentPolicy.rules) { $rule.deadlineMilliseconds = 2000 }
+        $inputs.ResourceDependenciesPolicy.collector.deadlineMilliseconds = 5000
+        $inputs.NetworkTopologyPolicy.collector.deadlineMilliseconds = 30000
+        $inputs.SoftwareInventoryPolicy.collector.deadlineMilliseconds = 10000
+        foreach ($rule in $inputs.SoftwareInventoryPolicy.rules) { $rule.deadlineMilliseconds = 100 }
+        $inputs.CertificateTrustPolicy.collector.deadlineMilliseconds = 30000
+        $expected = New-DeviceReadinessReportBytes -Record $Record -ConsoleReportLanguage $Language @inputs
         try { Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes }
         finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
     } catch { return $false }

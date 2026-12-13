@@ -145,6 +145,14 @@ Assert-Equal $false $projection.licenseMaterialCollected `
 
 # A scheduling delay may invalidate guidance but must not discard validated facts.
 $machineRule = $policy.rules | Where-Object findingKind -eq 'machine-software-inventory'
+Assert-Equal 300000 $machineRule.deadlineMilliseconds 'the local software evaluation gets a full five-minute window'
+$ordinary = Invoke-SoftwareInventoryRule $machineRule 1 {
+    Start-Sleep -Milliseconds 150
+    [pscustomobject]@{outcome='NeedsAttention'}
+}
+Assert-Equal 'NeedsAttention' $ordinary.outcome 'a normal scheduling delay preserves the conclusion'
+$machineRule = $machineRule.PSObject.Copy()
+$machineRule.deadlineMilliseconds = 100
 $slow = Invoke-SoftwareInventoryRule $machineRule 1 {
     Start-Sleep -Milliseconds (30 + $machineRule.deadlineMilliseconds)
     [pscustomobject]@{outcome='NeedsAttention'}

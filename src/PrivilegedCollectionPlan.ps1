@@ -2474,11 +2474,13 @@ try {
         $resultBody.firmwareTpm = if ([string]$configuration.firmwareScenario -eq 'Live') {
             Get-LiveFirmwareResult
         } else { New-SyntheticFirmwareResult -Scenario ([string]$configuration.firmwareScenario) }
+        Write-Frame $pipe ('{"completed":1,"nonce":"' + $configuration.nonce + '","plan":"' + $configuration.planDigest + '"}') $maximumBytes $tokenSource.Token
     }
     if ([string]$configuration.administratorScenario -ne 'None') {
         $resultBody.administratorExposure = if ([string]$configuration.administratorScenario -eq 'Live') {
             Get-LiveAdministratorResult
         } else { New-SyntheticAdministratorResult -Scenario ([string]$configuration.administratorScenario) }
+        Write-Frame $pipe ('{"completed":2,"nonce":"' + $configuration.nonce + '","plan":"' + $configuration.planDigest + '"}') $maximumBytes $tokenSource.Token
     }
     if ([string]$configuration.effectivePolicyScenario -ne 'None') {
         $resultBody.effectivePolicy = if ([string]$configuration.effectivePolicyScenario -eq 'Live') {
@@ -3327,14 +3329,18 @@ function Invoke-PrivilegedCollectionPlan {
     }
     $systemMilliseconds = 0
     if ($null -ne $SystemPlanResult) {
-        $systemMilliseconds = [int]$systemPolicy.deadlines.activationMaximumMilliseconds +
-            [int]$systemPolicy.deadlines.operationMaximumMilliseconds +
+        $systemMilliseconds = [int]$systemPolicy.deadlines.phaseMaximumMilliseconds +
             [int]$systemPolicy.deadlines.cleanupMaximumMilliseconds +
             [int]$systemPolicy.deadlines.cancellationGraceMilliseconds +
             [int]$systemPolicy.deadlines.terminationVerificationMilliseconds +
             [int]$policy.deadlines.terminationVerificationMilliseconds
     }
-    $phaseMaximumMilliseconds = $connectMilliseconds + $operationMilliseconds + $systemMilliseconds
+    # At most two completed operations can extend the administrator phase.
+    $milestones = @(
+        if ($FirmwareScenario -ne 'None') { 1 }
+        if ($AdministratorScenario -ne 'None') { 2 }
+    )
+    $phaseMaximumMilliseconds = $connectMilliseconds + (1 + $milestones.Count) * $operationMilliseconds + $systemMilliseconds
     $transportVariable = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
     $progressState = if ($null -ne $transportVariable) { $transportVariable.Value.State } else { $null }
     $workerStep = 'WorkerLaunch'
@@ -3569,6 +3575,18 @@ finally { $pipe.Dispose() }
         if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }
         $deadline.Token.ThrowIfCancellationRequested()
         $deadline.CancelAfter($operationMilliseconds)
+        foreach ($step in $milestones) {
+            $failureStage = 'READ_PROGRESS'
+            $frame = Read-BoundedCollectionChannelFrame -Stream $server `
+                -MaximumBytes ([int]$policy.channel.maximumMessageUtf8Bytes) -CancellationToken $deadline.Token
+            $expected = '{"completed":' + $step + ',"nonce":"' + $nonce + '","plan":"' + $PlanDigest + '"}'
+            if ($frame -cne $expected) { throw 'Unexpected administrator checkpoint.' }
+            $deadline.Token.ThrowIfCancellationRequested()
+            $deadline.CancelAfter($operationMilliseconds)
+            if ($null -ne $progressState) {
+                $progressState.ConsoleMilestone = 1 + [int]$progressState['ConsoleMilestone']
+            }
+        }
         $failureStage = 'READ_RESULT'
         $resultJson = Read-BoundedCollectionChannelFrame -Stream $server `
             -MaximumBytes ([int] $policy.channel.maximumMessageUtf8Bytes) `

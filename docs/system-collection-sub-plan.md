@@ -22,9 +22,11 @@ The release policy and schema admit only:
 - Boolean field `field:device.mdm-bridge.provider-available`; and
 - collector `collector:windows.mdm-bridge.device-manageability` version `1.0.0`.
 
-Activation has a separate five-second limit for startup and worker verification. Only an authenticated peer can begin the five-second operation window. Cancellation remains linked throughout both windows. Neither window can extend an expired activation or restart a cancelled request. The ten-second task limit and separate cleanup checks remain in force.
+Activation allows five minutes for startup and worker verification. The coordinator starts a new five-minute inactivity window after verifying the worker. A source read that finishes, even with a denial or an unavailable result, advances the fixed plan. The worker sends only the next completion count, the nonce and the approved plan digest on its authenticated pipe. No observation values are sent in these frames. Provider discovery, the five AppLocker classes, build detection and three policy queries can advance the count at most ten times. A skipped query emits nothing. Replayed or out-of-order progress fails integrity verification. A status poll cannot extend the window.
 
-The same operation freezes `LocalSystemOnly`, `OfflineOnly`, the active Microsoft-signed PowerShell host, five named platform dependencies, one attempt, a 5-second operation deadline, an 8-KiB result bound, and coordinator-owned Job/task/pipe cleanup. These are operation fields, not assumptions inferred from the runner.
+Operator cancellation stays linked throughout. A one-hour absolute ceiling on the SYSTEM phase and the transient task bounds privileged execution independently of progress. Cleanup verification retains its own short limits. The ownership digest distinguishes the new task ceiling from an older ten-second task, which remains eligible for recovery only with its matching journal.
+
+The same operation freezes `LocalSystemOnly`, `OfflineOnly`, the active Microsoft-signed PowerShell host, five named platform dependencies, one attempt, a five-minute inactivity deadline, an 8-KiB result bound, and coordinator-owned Job/task/pipe cleanup. These are operation fields, not assumptions inferred from the runner.
 
 For the Policy CSP result branch, the frozen release catalogs admit only:
 
@@ -41,7 +43,7 @@ An unknown operation, missing parameter, alternate value, duplicate property, or
 
 ## How live activation is contained
 
-On an approved controlled client, the administrator coordinator creates the one-use pipe and a kill-on-close Windows Job Object before asking Windows Task Scheduler to start the fixed, digest-bound worker as LocalSystem. The Job uses the protected `Global\` kernel namespace because the interactive coordinator and Task Scheduler's SYSTEM worker normally run in different Windows sessions; a session-local Job would be invisible to the worker. Job ACLs still admit only the initiating administrator and LocalSystem. The transient task has a cryptographically random release prefix, no trigger, no password, a ten-second execution limit, and `CreateNewOnly` disposition. Its only action is the Microsoft-signed active `pwsh.exe` running the in-memory reviewed worker payload.
+On an approved controlled client, the administrator coordinator creates the one-use pipe and a kill-on-close Windows Job Object before asking Windows Task Scheduler to start the fixed, digest-bound worker as LocalSystem. The Job uses the protected `Global\` kernel namespace because the interactive coordinator and Task Scheduler's SYSTEM worker normally run in different Windows sessions; a session-local Job would be invisible to the worker. Job ACLs still admit only the initiating administrator and LocalSystem. The transient task has a cryptographically random release prefix, no trigger, no password, a one-hour execution limit, and `CreateNewOnly` disposition. Its only action is the Microsoft-signed active `pwsh.exe` running the in-memory reviewed worker payload.
 
 The worker joins the coordinator-owned Job Object before connecting or receiving the plan. The pipe ACL admits only the initiating administrator and LocalSystem. Both peers use the kernel-reported pipe process ID plus the exact executable digest; the worker also proves the LocalSystem SID. Only then does the coordinator send the one closed operation object.
 

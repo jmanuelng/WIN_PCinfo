@@ -50,7 +50,7 @@ The report starts with outcome, scope coverage, Windows version, and architectur
 
 ## Frozen bounds and safe failure
 
-The approved collector operation is `op:device.windows-context.collect`. Its release policy freezes the Microsoft-signed active PowerShell host, exact compact source digest, standard-user context, offline behavior, built-in dependencies, one attempt, five-second deadline, 16 KiB stdout, 4 KiB stderr, and verified Windows Job Object cleanup. The compact encoded source itself is bounded below the Windows command-line limit and never crosses a writable script path.
+The approved collector operation is `op:device.windows-context.collect`. Its release policy freezes the Microsoft-signed active PowerShell host, exact compact source digest, standard-user context, offline behavior, built-in dependencies, one attempt, five-minute inactivity limit, 16 KiB stdout, 4 KiB stderr, and verified Windows Job Object cleanup. The compact encoded source itself is bounded below the Windows command-line limit and never crosses a writable script path.
 
 Four separate in-process rule operations evaluate readiness, activation, platform, and power context. Each reads only its declared subset of the 17 validated observations, emits exactly one advisory finding, runs once with its own 100 ms deadline, performs no network or file operation, and creates no artifact. The collector and all four rule identities and bounds are embedded in the immutable Preparation Plan before approval.
 

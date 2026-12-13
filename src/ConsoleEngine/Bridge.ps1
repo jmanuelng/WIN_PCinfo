@@ -22,11 +22,12 @@ $failure = 'Integrity'
 
 function Write-ConsoleEvent {
     param([string] $Kind, [string] $Message = '', [int] $Percent = -1,
-          [string] $File = '', [bool] $Gaps = $false, [string] $Binding = '')
+          [string] $File = '', [bool] $Gaps = $false, [string] $Binding = '', [long] $Milestone = 0)
     $eventData = [ordered]@{
         kind=$Kind; message=$Message; percent=$Percent; package=$File; gaps=$Gaps
     }
     if ($Binding) { $eventData.binding = $Binding }
+    if ($Milestone -gt 0) { $eventData.milestone = $Milestone }
     [Console]::Out.WriteLine((Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject $eventData -Compress))
     [Console]::Out.Flush()
 }
@@ -404,6 +405,13 @@ function Invoke-ConsoleRun {
     }
     $session = Start-StatusDeskSession -ModuleText $definitions -LaunchParameters $launch
     $transport = $session.Transport
+    # Worker and bridge share the synchronized state. Never reset progress
+    # already published between session startup and the first view refresh.
+    [Threading.Monitor]::Enter($transport.State.SyncRoot)
+    try {
+        if (-not $transport.State.ContainsKey('ConsoleMilestone')) { $transport.State.ConsoleMilestone = 0 }
+    } finally { [Threading.Monitor]::Exit($transport.State.SyncRoot) }
+    $sentMilestone = 0L
     $last = 'Preparing'
     $cancel = $false
     $invalid = $false
@@ -446,6 +454,13 @@ function Invoke-ConsoleRun {
                         Write-ConsoleEvent Progress $stage
                         $last = $stage
                     }
+                }
+                # Relay one high-water mark per poll, without sending source
+                # values or treating repeated status messages as useful work.
+                $milestone = $transport.State.ConsoleMilestone
+                if (($milestone -is [int] -or $milestone -is [long]) -and $milestone -gt $sentMilestone) {
+                    Write-ConsoleEvent Progress $last -Milestone $milestone
+                    $sentMilestone = $milestone
                 }
             }
             $finished = Complete-StatusDeskSession $session

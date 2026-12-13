@@ -65,7 +65,7 @@
       "required": ["connectMaximumMilliseconds", "operationMaximumMilliseconds", "cancellationGraceMilliseconds", "terminationVerificationMilliseconds"],
       "properties": {
         "connectMaximumMilliseconds": { "type": "integer", "minimum": 100, "maximum": 10000 },
-        "operationMaximumMilliseconds": { "type": "integer", "minimum": 100, "maximum": 60000 },
+        "operationMaximumMilliseconds": { "const": 300000 },
         "cancellationGraceMilliseconds": { "type": "integer", "minimum": 100, "maximum": 2000 },
         "terminationVerificationMilliseconds": { "type": "integer", "minimum": 100, "maximum": 5000 }
       }

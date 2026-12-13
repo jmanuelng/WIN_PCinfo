@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private readonly ConsoleEngine engine;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Stopwatch duration = new();
+    private TimeSpan lastAdvance;
     private readonly List<string> names = new();
     private readonly Border session = new();
     private readonly List<string> phases = new();
@@ -169,6 +170,7 @@ public partial class MainWindow : Window
         phase = "Preparing";
         percent = -1;
         phases.Clear();
+        lastAdvance = TimeSpan.Zero;
         duration.Restart();
         timer.Start();
         Go(Page.Running);
@@ -262,6 +264,7 @@ public partial class MainWindow : Window
         if (update.Kind == "Progress")
         {
             if (page is not (Page.Running or Page.ConfirmCancel or Page.Cancelling)) return;
+            lastAdvance = duration.Elapsed;
             percent = update.Percent;
             phase = update.Message;
             if (phases.Count == 0 || phases[^1] != phase) phases.Add(phase);

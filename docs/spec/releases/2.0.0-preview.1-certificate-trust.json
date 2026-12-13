@@ -20,7 +20,7 @@
     "maySelfElevate":false,
     "writesAllowed":false,
     "maximumAttempts":1,
-    "deadlineMilliseconds":30000,
+    "deadlineMilliseconds":300000,
     "resultMaximumUtf8Bytes":131072,
     "maximumCertificatesPerPurpose":8,
     "cleanup":"CoordinatorOwnedJobObjectWorkerAndStoresClosedVerifiedAbsent"

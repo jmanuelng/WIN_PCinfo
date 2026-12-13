@@ -45,6 +45,12 @@ $script:taskDefinition = [pscustomobject]@{
     Actions=[pscustomobject]@{ Count=1 }
 }
 $script:taskDefinition.Actions | Add-Member ScriptMethod Item { param($Index); [pscustomobject]@{ Path='C:\Synthetic\pwsh.exe'; Arguments='synthetic-fixed-command'; WorkingDirectory='C:\Synthetic' } }
+$legacy = Get-SystemCollectionTaskOwnershipDigest $script:taskDefinition
+$script:taskDefinition.Settings.ExecutionTimeLimit='PT1H'
+$current = Get-SystemCollectionTaskOwnershipDigest $script:taskDefinition
+Assert-Equal $false ($legacy -ceq $current) 'a changed task ceiling cannot match a historical journal'
+$script:taskDefinition.Settings.ExecutionTimeLimit='PT10S'
+Assert-Equal $legacy (Get-SystemCollectionTaskOwnershipDigest $script:taskDefinition) 'the previous task proof is stable'
 $script:taskPresent=$true
 $script:taskDeleted=$false
 $script:recoveryTask=[pscustomobject]@{ Definition=$script:taskDefinition }
