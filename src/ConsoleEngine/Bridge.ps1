@@ -189,8 +189,8 @@ function Invoke-ConsoleRun {
                     }
                 }
                 if ($transport.State.ContainsKey('ConsoleStep')) {
-                    $stage = $transport.State.ConsoleStep
-                    if ($stage -cin @('Protecting','Verifying') -and $stage -cne $last) {
+                    $stage = [string]$transport.State['ConsoleStep']
+                    if ($stage -cin @('WorkerLaunch','WorkerConnect','WorkerHandshake','WorkerChecks','WorkerSystem','Protecting','Verifying') -and $stage -cne $last) {
                         Write-ConsoleEvent Progress $stage
                         $last = $stage
                     }
@@ -231,6 +231,13 @@ function Invoke-ConsoleRun {
         $code = [string]$terminal.reasonCode
         if ($code -cmatch '^(DEVICE_READINESS|IDENTITY|FIRMWARE|ADMINISTRATOR_EXPOSURE|EFFECTIVE_POLICY|RESOURCE|NETWORK|SOFTWARE|CERTIFICATE|CONNECTIVITY|PACKAGE|RUN|GUI|PREPARATION)\.[A-Z_]{2,64}$') {
             $script:failure = 'Assessment ' + $code
+            if ($code -cin @('FIRMWARE.PRIVILEGE_TIMED_OUT','FIRMWARE.PRIVILEGE_INTEGRITY_FAILED') -and
+                $transport.State.ContainsKey('ConsolePrivilegeStop')) {
+                $stopStage = [string]$transport.State.ConsolePrivilegeStop
+                if ($stopStage -cin @('WorkerLaunch','WorkerConnect','WorkerHandshake','WorkerChecks','WorkerSystem','WorkerExit')) {
+                    $script:failure += ' ' + $stopStage
+                }
+            }
             if ($transport.State.ContainsKey('ConsoleFailureLine')) {
                 $script:failure += ' L' + [int]$transport.State.ConsoleFailureLine
             }

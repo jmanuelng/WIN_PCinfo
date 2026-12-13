@@ -3293,15 +3293,27 @@ function Invoke-PrivilegedCollectionPlan {
     $worker = $null
     $unexpectedClient = $null
     $deadline = [System.Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken)
-    $phaseMaximumMilliseconds=[int]$policy.deadlines.operationMaximumMilliseconds
+    # Preparation and the human UAC decision cannot consume the worker's
+    # connection or execution budget. The linked operator token remains live.
+    $connectMilliseconds = [int]$policy.deadlines.connectMaximumMilliseconds
+    $operationMilliseconds = [int]$policy.deadlines.operationMaximumMilliseconds
+    if ($validationFixture -and $scenario.workerFault -eq 'HangAfterPlan') {
+        # The controlled deadlock lasts ten seconds. Keep the bounded fault
+        # injection shorter than that sleep, including cancellation fixtures.
+        $operationMilliseconds = [Math]::Min(5000, $operationMilliseconds)
+    }
+    $systemMilliseconds = 0
     if ($null -ne $SystemPlanResult) {
-        $phaseMaximumMilliseconds += [int]$systemPolicy.deadlines.operationMaximumMilliseconds +
+        $systemMilliseconds = [int]$systemPolicy.deadlines.operationMaximumMilliseconds +
             [int]$systemPolicy.deadlines.cleanupMaximumMilliseconds +
             [int]$systemPolicy.deadlines.cancellationGraceMilliseconds +
             [int]$systemPolicy.deadlines.terminationVerificationMilliseconds +
             [int]$policy.deadlines.terminationVerificationMilliseconds
     }
-    $deadline.CancelAfter($phaseMaximumMilliseconds)
+    $phaseMaximumMilliseconds = $connectMilliseconds + $operationMilliseconds + $systemMilliseconds
+    $transportVariable = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
+    $progressState = if ($null -ne $transportVariable) { $transportVariable.Value.State } else { $null }
+    $workerStep = 'WorkerLaunch'
     $channelVerified = $false
     $executionStarted = $false
     $operations = @()
@@ -3392,6 +3404,8 @@ function Invoke-PrivilegedCollectionPlan {
             $startInfo.Environment['SystemRoot'] = [System.Environment]::GetFolderPath('Windows')
         }
         $failureStage = 'LAUNCH_WORKER'
+        $deadline.Token.ThrowIfCancellationRequested()
+        if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }
         try { $worker = [System.Diagnostics.Process]::Start($startInfo) }
         catch [System.ComponentModel.Win32Exception] {
             if ($_.Exception.NativeErrorCode -eq 1223) {
@@ -3400,6 +3414,9 @@ function Invoke-PrivilegedCollectionPlan {
             throw
         }
 
+        $deadline.CancelAfter($connectMilliseconds)
+        $workerStep = 'WorkerConnect'
+        if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }
         if ($scenario.launchUnexpectedClient) {
             # The hostile fixture is also fixed source. It can only connect and
             # wait; it receives no plan, identity, or evidence. Starting it
@@ -3436,7 +3453,18 @@ finally { $pipe.Dispose() }
         }
 
         $failureStage = 'CONNECT_WORKER'
-        $null = $server.WaitForConnectionAsync($deadline.Token).GetAwaiter().GetResult()
+        $pendingConnection = $server.WaitForConnectionAsync($deadline.Token)
+        while (-not $pendingConnection.IsCompleted) {
+            $deadline.Token.ThrowIfCancellationRequested()
+            if ($worker.HasExited -and -not $pendingConnection.IsCompleted) {
+                $failureStage = 'WORKER_EXIT'
+                throw 'The worker exited before its connection was established.'
+            }
+            [Threading.Thread]::Sleep(50)
+        }
+        $null = $pendingConnection.GetAwaiter().GetResult()
+        $workerStep = 'WorkerHandshake'
+        if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }
         $failureStage = 'QUERY_WORKER_PID'
         $clientProcessId = [WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetClientProcessId($server)
         if ($clientProcessId -ne $worker.Id) {
@@ -3510,7 +3538,13 @@ finally { $pipe.Dispose() }
             $execution.phaseId -cne 'phase:privileged:primary') {
             throw 'The privilege worker execution transition failed its closed session contract.'
         }
+        # Only a validated ExecutionStarted frame earns a fresh operation
+        # window. CancelAfter never clears an already cancelled linked token.
         $executionStarted = $true
+        $workerStep = 'WorkerChecks'
+        if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }
+        $deadline.Token.ThrowIfCancellationRequested()
+        $deadline.CancelAfter($operationMilliseconds)
         $failureStage = 'READ_RESULT'
         $resultJson = Read-BoundedCollectionChannelFrame -Stream $server `
             -MaximumBytes ([int] $policy.channel.maximumMessageUtf8Bytes) `
@@ -3661,6 +3695,10 @@ finally { $pipe.Dispose() }
         $state = 'Completed'
         $reasonCode = 'PRIVILEGE.COMPLETED'
         if ($null -ne $SystemPlanResult) {
+            $deadline.Token.ThrowIfCancellationRequested()
+            $deadline.CancelAfter($systemMilliseconds)
+            $workerStep = 'WorkerSystem'
+            if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }
             $privilegeChannel=@{Stream=$server; Activated=$false}
             $privateSystemResult=Invoke-SystemCollectionPlan -Plan $SystemPlanResult.Plan -PlanDigest $SystemPlanResult.Digest `
                 -ValidationScenario $SystemValidationScenario -CancellationToken $deadline.Token -PrivilegeChannel $privilegeChannel
@@ -3684,6 +3722,7 @@ finally { $pipe.Dispose() }
         $reasonCode = if ($failureStage -eq 'ELEVATION_DENIED') {
             'PRIVILEGE.ELEVATION_DENIED'
         }
+        elseif ($failureStage -eq 'WORKER_EXIT') { 'PRIVILEGE.WORKER_LOST' }
         elseif ($failureStage -eq 'PEER_IDENTITY') {
             'PRIVILEGE.PEER_IDENTITY_INVALID'
         }
@@ -3740,6 +3779,14 @@ finally { $pipe.Dispose() }
     if (-not $cleanupVerified) {
         $state = 'IntegrityFailed'
         $reasonCode = 'PRIVILEGE.TERMINATION_INCOMPLETE'
+    }
+    if ($null -ne $progressState) {
+        $null = $progressState.Remove('ConsoleStep')
+        if ($cleanupVerified -and $state -in @('TimedOut','IntegrityFailed')) {
+            $progressState.ConsolePrivilegeStop = if ($failureStage -eq 'WORKER_EXIT') {
+                'WorkerExit'
+            } else { $workerStep }
+        }
     }
     $phaseResult=New-PrivilegedCollectionResult -State $state -ReasonCode $reasonCode `
         -PlanDigest $PlanDigest -AssessmentUserContext $AssessmentUserContext `

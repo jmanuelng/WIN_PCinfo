@@ -32,8 +32,8 @@
     "payloadSha256": "6db3225abafff29b4fb23ee8d3f7e79f7f764d8222a4a34e961c6b624211e996"
   },
   "deadlines": {
-    "connectMaximumMilliseconds": 5000,
-    "operationMaximumMilliseconds": 5000,
+    "connectMaximumMilliseconds": 10000,
+    "operationMaximumMilliseconds": 45000,
     "cancellationGraceMilliseconds": 750,
     "terminationVerificationMilliseconds": 2000
   },

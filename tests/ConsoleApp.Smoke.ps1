@@ -4,6 +4,7 @@ param(
     [switch]$Spanish,
     [switch]$StopEarly,
     [switch]$DemoDenied,
+    [switch]$TimeoutReview,
     [switch]$ExpectUnsigned,
     [switch]$ExpectTampered
 )
@@ -94,6 +95,26 @@ try {
         return
     }
     if ($engine.Blocker) { throw $engine.Blocker }
+    if ($TimeoutReview) {
+        # Presentation-only injection in the synthetic host. Never request a
+        # live worker or make a decision on behalf of an operator.
+        $notify=$window.GetType().GetMethod('OnUpdate',[Reflection.BindingFlags]'NonPublic,Instance')
+        foreach ($stage in 'WorkerConnect','WorkerHandshake','WorkerChecks') {
+            $fault=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment FIRMWARE.PRIVILEGE_TIMED_OUT $stage L123", -1,'',$false)
+            $null=$notify.Invoke($window,@($fault))
+            Invoke-WindowEvents
+            if ($window.FindName('Approve') -or !$window.FindName('ReviewLocalOnly')) { throw 'Unsafe retry screen' }
+            Click-ConsoleButton ReviewLocalOnly
+            if ($window.FindName('Connectivity').IsChecked) { throw 'Retry retained connectivity' }
+            Click-ConsoleButton Continue
+            if (!$window.FindName('Approve') -or !$window.FindName('Decline')) { throw 'Consent did not reset' }
+            Click-ConsoleButton Decline
+            Click-ConsoleButton Restart
+        }
+        if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Timeout review started work' }
+        'PASS: timeout recovery requires a fresh Local Only review and approval.'
+        return
+    }
     Save-ConsoleScreen 'Welcome'
     Click-ConsoleButton GetStarted
     Click-ConsoleButton Continue

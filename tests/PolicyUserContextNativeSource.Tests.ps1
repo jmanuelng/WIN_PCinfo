@@ -30,7 +30,8 @@ Assert-Equal $true ((ConvertTo-PrivilegedCollectionInlineCommand -Source $worker
 $maximumLength=0
 $policy=Get-PrivilegedCollectionPlanPolicy
 $systemPolicy=Get-SystemCollectionPlanPolicy
-$maximumDeadline=[int]$policy.deadlines.operationMaximumMilliseconds +
+$maximumDeadline=[int]$policy.deadlines.connectMaximumMilliseconds +
+    [int]$policy.deadlines.operationMaximumMilliseconds +
     [int]$systemPolicy.deadlines.operationMaximumMilliseconds +
     [int]$systemPolicy.deadlines.cleanupMaximumMilliseconds +
     [int]$systemPolicy.deadlines.cancellationGraceMilliseconds +

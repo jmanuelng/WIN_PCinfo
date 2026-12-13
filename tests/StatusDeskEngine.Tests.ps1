@@ -784,6 +784,9 @@ if ($RequireQualityBudgets) {
         }
         Assert-Equal $(if($isCancel){'Cancelled'}elseif($isTimeout){'TimedOut'}else{'IntegrityFailed'}) $session.Transport.State.QualificationPrivilegeState 'the actual privileged protocol reaches the requested fault'
         Assert-Equal $(if($isCancel){'PRIVILEGE.CANCELLED'}elseif($isTimeout){'PRIVILEGE.DEADLINE_EXCEEDED'}else{'PRIVILEGE.WORKER_LOST'}) $session.Transport.State.QualificationPrivilegeReason 'the worker supplies the specific fault reason'
+        if ($isTimeout) {
+            Assert-Equal $(if ($preStartFault) {'WorkerHandshake'} else {'WorkerChecks'}) $session.Transport.State.ConsolePrivilegeStop 'privilege timeout identifies the exact protocol stage'
+        }
         Assert-Equal 0 $session.Transport.State.QualificationPrivilegeOperationCount 'the interrupted protocol admits no operation envelopes'
         # LostWorker exits after hello, before receiving its collection plan.
         # Preserve the distinction between protocol failure and a started run.

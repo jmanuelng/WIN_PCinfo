@@ -171,11 +171,17 @@ Assert-Equal 'PRIVILEGE.WORKER_LOST' $lostWorker.reasonCode `
 Assert-Equal $true $lostWorker.cleanup.verified `
     'worker loss still removes the one-use channel and proves the process absent'
 
+# Same bounded worker protocol as the GUI. Only a phase name may leave
+# the privilege boundary, and a terminal phase must not remain active.
+$script:StatusDeskTransport = @{State=[hashtable]::Synchronized(@{})}
 $timeoutWatch = [System.Diagnostics.Stopwatch]::StartNew()
 $timedOut = Invoke-PrivilegedCollectionPlan -PreparationPlan $preparationPlan `
     -PlanDigest $planDigest -AssessmentUserContext $assessmentUserContext `
     -LocalPackageProtector $localPackageProtector -ValidationScenario 'Timeout'
 $timeoutWatch.Stop()
+Assert-Equal 'WorkerChecks' $script:StatusDeskTransport.State.ConsolePrivilegeStop 'timeout identifies the authenticated execution stage'
+Assert-Equal $false $script:StatusDeskTransport.State.ContainsKey('ConsoleStep') 'terminal activity is retired'
+Remove-Variable -Name StatusDeskTransport -Scope Script
 Assert-Equal 'TimedOut' $timedOut.state `
     'the Privileged Collection Phase deadline is distinct from integrity failure'
 Assert-Equal 'TimedOut' $timedOut.coverage[0].state `

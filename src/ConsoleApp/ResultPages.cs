@@ -69,8 +69,15 @@ public partial class MainWindow
 
     private void Failure()
     {
+        bool timeout = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_TIMED_OUT ", System.StringComparison.Ordinal);
+        bool earlyExit = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_INTEGRITY_FAILED WorkerExit", System.StringComparison.Ordinal);
         var (title, reason) = failure switch
         {
+            _ when earlyExit => (T("Administrator process closed", "Se cerró el proceso de administrador"),
+                T("The process exited before it connected. Ask IT to check Windows application and script policy. Keep security settings in place.",
+                    "El proceso terminó antes de conectarse. Pide a TI que revise las directivas de aplicaciones y scripts sin cambiar la seguridad.")),
+            _ when timeout => (T("Administrator checks timed out", "Se agotó el tiempo de las comprobaciones de administrador"),
+                PrivilegeTimeoutMessage()),
             "Unsigned" => (T("This copy is unsigned", "Esta copia no está firmada"),
                 T("Ask the person who supplied WIN-PCInfo for the signed private build. Extract the complete ZIP before opening it.",
                     "Pide a quien te entregó WIN-PCInfo la versión privada firmada. Extrae todo el ZIP antes de abrirlo.")),
@@ -97,10 +104,32 @@ public partial class MainWindow
         Detail("warning", T("What to do next", "Siguiente paso"), reason, true);
         if (failure.StartsWith("Assessment ", System.StringComparison.Ordinal))
             Detail("shield", T("Reference for support", "Referencia de soporte"), failure[11..]);
+        if (timeout && engine.Blocker.Length == 0)
+            Actions.Children.Add(ActionButton("ReviewLocalOnly", T("Review Local Only", "Revisar Solo local"),
+                () => { failure = ""; localOnly = true; Go(Page.Options); }, true));
         if (failure == "Folder" && engine.Blocker.Length == 0)
             Actions.Children.Add(ActionButton("ChangeOptions", T("Change options", "Editar opciones"),
                 () => { failure = ""; Go(Page.Options); }, true));
-        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, failure != "Folder"));
+        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, !timeout && failure != "Folder"));
+    }
+
+    private string PrivilegeTimeoutMessage()
+    {
+        string stage = failure.Split(' ')[2] switch
+        {
+            "WorkerConnect" => T("The administrator process did not connect in time.",
+                "El proceso de administrador no se conectó a tiempo."),
+            "WorkerHandshake" => T("The administrator process did not finish verification in time.",
+                "El proceso de administrador no terminó la verificación a tiempo."),
+            "WorkerChecks" => T("The process started but did not return the firmware, administrator and policy results in time.",
+                "El proceso se inició, pero no devolvió a tiempo los datos de firmware, administradores y directivas."),
+            "WorkerSystem" => T("The SYSTEM phase did not finish in time.",
+                "La fase de SYSTEM no terminó a tiempo."),
+            _ => T("The administrator phase did not finish in time.",
+                "La fase de administrador no terminó a tiempo.")
+        };
+        return stage + " " + T("Review a new Local Only run. To collect with limited access, decline the Windows administrator prompt. Share the reference below with IT if the problem repeats.",
+            "Revisa una nueva evaluación Solo local. Para recopilar con acceso limitado, rechaza la solicitud de administrador de Windows. Si se repite el problema, comparte la referencia con TI.");
     }
 
     private void Stopped()
