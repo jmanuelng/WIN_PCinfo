@@ -726,7 +726,7 @@ function Invoke-MicrosoftConnectivityTcpPhase {
     $client = [Net.Sockets.TcpClient]::new()
     $cts = [Threading.CancellationTokenSource]::new($DeadlineMilliseconds)
     try {
-        $client.ConnectAsync($DnsName, $Port, $cts.Token).GetAwaiter().GetResult()
+        $null = $client.ConnectAsync($DnsName, $Port, $cts.Token).GetAwaiter().GetResult()
         [pscustomobject]@{ state = 'Succeeded' }
     }
     catch { [pscustomobject]@{ state = Get-MicrosoftConnectivityFailureState $_.Exception } }
@@ -740,7 +740,7 @@ function Invoke-MicrosoftConnectivityTlsPhase {
     $cts = [Threading.CancellationTokenSource]::new($DeadlineMilliseconds)
     $capture = New-MicrosoftConnectivityCertificateCapture -Policy $Policy
     try {
-        $client.ConnectAsync(
+        $null = $client.ConnectAsync(
             [string] $Endpoint.dnsName, [int] $Endpoint.port, $cts.Token
         ).GetAwaiter().GetResult()
         $callback = [Delegate]::CreateDelegate(
@@ -752,7 +752,9 @@ function Invoke-MicrosoftConnectivityTlsPhase {
         $options = [Net.Security.SslClientAuthenticationOptions]::new()
         $options.TargetHost = [string] $Endpoint.dnsName
         $options.CertificateChainPolicy = New-MicrosoftConnectivityOfflineChainPolicy
-        $stream.AuthenticateAsClientAsync($options, $cts.Token).GetAwaiter().GetResult()
+        # A successful Task can expose a boxed VoidTaskResult to PowerShell.
+        # Await failures still reach catch. Only the observation enters the pipeline.
+        $null = $stream.AuthenticateAsClientAsync($options, $cts.Token).GetAwaiter().GetResult()
         if ($null -eq $capture.RawData) { throw 'TLS completed without a remote certificate.' }
         $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
             [byte[]] $capture.RawData

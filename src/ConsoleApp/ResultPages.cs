@@ -195,6 +195,8 @@ public partial class MainWindow
     private void Failure()
     {
         bool timeout = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_TIMED_OUT ", System.StringComparison.Ordinal);
+        bool connectivity = !localOnly &&
+            failure.StartsWith("Assessment DEVICE_READINESS.MICROSOFT_CONNECTIVITY_FAILED ", System.StringComparison.Ordinal);
         bool systemIntegrity = failure.StartsWith("Assessment IDENTITY.SYSTEM_INTEGRITY_FAILED ", System.StringComparison.Ordinal);
         bool earlyExit = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_INTEGRITY_FAILED WorkerExit", System.StringComparison.Ordinal);
         bool inspectSystem = !engine.IsDemo && engine.Blocker.Length == 0 &&
@@ -202,6 +204,9 @@ public partial class MainWindow
             string.Equals(folder, engine.DefaultFolder, System.StringComparison.OrdinalIgnoreCase);
         var (title, reason) = failure switch
         {
+            _ when connectivity => (T("Microsoft connectivity check stopped", "Se detuvo la comprobación de conectividad de Microsoft"),
+                T("The app could not finish the connectivity check. Review Local Only to start a new assessment without network requests. You will be asked to approve it again.",
+                  "La aplicación no pudo completar la comprobación de conectividad. Revisa Solo local para iniciar una evaluación sin solicitudes de red. Tendrás que aprobarla de nuevo.")),
             _ when systemIntegrity => (T("SYSTEM verification failed", "Falló la verificación de SYSTEM"),
                 SystemIntegrityMessage()),
             _ when earlyExit => (T("Administrator process closed", "Se cerró el proceso de administrador"),
@@ -241,13 +246,13 @@ public partial class MainWindow
         if (failure.StartsWith("Cleanup ", System.StringComparison.Ordinal))
             Detail("shield", T("Reference for support", "Referencia de soporte"), failure[8..]);
         if (inspectSystem) AddPreviousRunCheck();
-        if (timeout && engine.Blocker.Length == 0)
+        if ((timeout || connectivity) && engine.Blocker.Length == 0)
             Actions.Children.Add(ActionButton("ReviewLocalOnly", T("Review Local Only", "Revisar Solo local"),
                 () => { failure = ""; localOnly = true; Go(Page.Options); }, true));
         if (failure == "Folder" && engine.Blocker.Length == 0)
             Actions.Children.Add(ActionButton("ChangeOptions", T("Change options", "Editar opciones"),
                 () => { failure = ""; Go(Page.Options); }, true));
-        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, !timeout && failure != "Folder"));
+        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, !timeout && !connectivity && failure != "Folder"));
     }
 
     private string SystemIntegrityMessage()

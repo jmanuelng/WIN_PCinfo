@@ -99,6 +99,76 @@ Assert-Equal $false (Test-MicrosoftConnectivityPayload `
     -Payload $unsupportedConfirmation -Policy $policy) `
     'Confirmed requires independent Windows-proxy evidence as well as a path difference'
 
+& {
+    # Replay the exact await statements, including their output handling. A
+    # completed Task can emit a boxed VoidTaskResult in PowerShell. A phase
+    # must return just its observation, even if all three awaits complete.
+    $tcpSource=${function:Invoke-MicrosoftConnectivityTcpPhase}.Ast
+    $tlsSource=${function:Invoke-MicrosoftConnectivityTlsPhase}.Ast
+    function Get-TransportAwait($Source,[string]$Method) {
+        $calls=@($Source.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $node.Member.Value -eq 'GetResult' -and $node.Extent.Text.Contains(".$Method(")
+        }.GetNewClosure(),$true))
+        Assert-Equal 1 $calls.Count 'one production transport await'
+        $statement=$calls[0]
+        while ($null -ne $statement.Parent -and $statement.Parent -isnot [Management.Automation.Language.StatementBlockAst]) {
+            $statement=$statement.Parent
+        }
+        [scriptblock]::Create($statement.Extent.Text)
+    }
+    $tcpAwait=Get-TransportAwait $tcpSource ConnectAsync
+    $tlsConnect=Get-TransportAwait $tlsSource ConnectAsync
+    $authenticate=Get-TransportAwait $tlsSource AuthenticateAsClientAsync
+    $cts=[pscustomobject]@{Token=[Threading.CancellationToken]::None}
+    $options=$null
+    $client=[pscustomobject]@{}
+    $client|Add-Member ScriptMethod ConnectAsync { [Threading.Tasks.ValueTask]::CompletedTask }
+    $stream=[pscustomobject]@{Reject=$false}
+    $stream|Add-Member ScriptMethod AuthenticateAsClientAsync {
+        if ($this.Reject) { return [Threading.Tasks.Task]::FromException([Security.Authentication.AuthenticationException]::new('Synthetic refusal')) }
+        [Threading.Tasks.Task]::CompletedTask
+    }
+    function Get-MicrosoftConnectivityExecutionContext {
+        param($Policy)
+        [pscustomobject]@{resolverState='Available';routes=@(
+            foreach ($entry in $Policy.endpoints) {
+                [pscustomobject]@{endpointId=$entry.endpointId;supported=$true;transportMode='Direct';proxyState='Bypassed';proxyUri=$null}
+            }
+        )}
+    }
+    function Invoke-MicrosoftConnectivityDnsPhase { [pscustomobject]@{state='Succeeded';count=1} }
+    function Invoke-MicrosoftConnectivityTcpPhase {
+        param($DnsName,$Port,$DeadlineMilliseconds)
+        & $tcpAwait
+        [pscustomobject]@{state='Succeeded'}
+    }
+    function Invoke-MicrosoftConnectivityTlsPhase {
+        param($Endpoint,$DeadlineMilliseconds,$Policy)
+        & $tlsConnect
+        & $authenticate
+        [pscustomobject]@{state='Succeeded';chainState='Trusted';chainElementCount=2;leafSha256=('a'*64);chainStatusCodes='NoError';protocol='Tls13';cipher='TLS_AES_256_GCM_SHA384'}
+    }
+    $observed=@{http=0}
+    function Invoke-MicrosoftConnectivityHttpPhase {
+        $observed.http++
+        [pscustomobject]@{state='Succeeded';statusCode=204;redirectState='NotObserved';headerCount=1;leafSha256=('a'*64)}
+    }
+    $context=Get-MicrosoftConnectivityExecutionContext -Policy $policy
+    $digest=Get-MicrosoftConnectivityContextDigest $context
+    $completed=Invoke-MicrosoftConnectivityCollection -Policy $policy -Live -NetworkBehavior MicrosoftConnectivityEnabled `
+        -ConnectivityContext $context -ContextDigest $digest
+    Assert-Equal 'Completed' $completed.state 'completed TLS awaits cannot abort the connectivity collection'
+    Assert-Equal 3 $observed.http 'each approved synthetic endpoint reaches the HTTP phase once'
+    Assert-Equal 12 $completed.payload.outboundRequestCount 'the controlled transport accounts for all four phases per endpoint'
+    Assert-Equal 3 @($completed.payload.endpointResults | Where-Object tlsState -eq Succeeded).Count 'each TLS result remains singular'
+    $stream.Reject=$true
+    $rejected=$false
+    try { & $authenticate } catch { $rejected=$_.Exception.GetBaseException() -is [Security.Authentication.AuthenticationException] }
+    Assert-Equal $true $rejected 'discarding the completion value must still surface authentication failures'
+}
+
 $liveLocalOnly = Invoke-MicrosoftConnectivityCollection -Policy $policy -Live `
     -NetworkBehavior LocalOnly
 Assert-Equal 0 $liveLocalOnly.payload.outboundRequestCount `

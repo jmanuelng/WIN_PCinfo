@@ -171,10 +171,15 @@ try {
             if ($site -eq 'Peer') { Save-ConsoleScreen 'SystemVerification' }
         }
         'PASS: SYSTEM verification refusals explain the stop without continuing the failed session.'
-        foreach ($stage in 'WorkerConnect','WorkerHandshake','WorkerChecks') {
-            $fault=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment FIRMWARE.PRIVILEGE_TIMED_OUT $stage L123", -1,'',$false,'')
+        foreach ($stage in 'WorkerConnect','WorkerHandshake','WorkerChecks','Connectivity') {
+            $reference=if ($stage -eq 'Connectivity') { 'DEVICE_READINESS.MICROSOFT_CONNECTIVITY_FAILED' }
+                else { "FIRMWARE.PRIVILEGE_TIMED_OUT $stage" }
+            $fault=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment $reference L123", -1,'',$false,'')
             $null=$notify.Invoke($window,@($fault))
             Invoke-WindowEvents
+            if ($stage -eq 'Connectivity' -and ($window.FindName('Headline').Text -cnotmatch 'Microsoft' -or $window.FindName('OpenReport'))) {
+                throw 'A connectivity failure must explain the stop and cannot offer a report'
+            }
             if ($window.FindName('Approve') -or !$window.FindName('ReviewLocalOnly')) { throw 'Unsafe retry screen' }
             Click-ConsoleButton ReviewLocalOnly
             if ($window.FindName('Connectivity').IsChecked) { throw 'Retry retained connectivity' }
@@ -196,7 +201,7 @@ try {
         }
         if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Recovery review started work' }
         'PASS: synthetic inspection screens separate checkpoint, restart, administrator check, cleanup and close.'
-        'PASS: timeout recovery requires a fresh Local Only review and approval.'
+        'PASS: timeout and connectivity recovery require a fresh Local Only review and approval.'
         return
     }
     Save-ConsoleScreen 'Welcome'
