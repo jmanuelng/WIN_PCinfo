@@ -283,8 +283,12 @@ function Get-ConsoleSystemIntegrityReference($State) {
     $stage = $State['ConsoleSystemStop']
     if ($stage -isnot [string] -or $stage -cnotin @(
         'Plan','Operation','Parameters','Payload','Executable','Setup','Broker','TaskIntent','TaskStart',
+        'PeerPipe','PeerPid','PeerOpen','PeerProcess','PeerJob','PeerIdentify','PeerToken','PeerSid','PeerImage','PeerPath','PeerDigest',
         'Connection','Hello','Peer','Request','Read','Checkpoint','Envelope','Catalog','Field','Provider','AppLocker'
     )) { return 'Unclassified' }
+    $errorNumber = $State['ConsoleSystemError']
+    if ($stage.StartsWith('Peer',[StringComparison]::Ordinal) -and $errorNumber -is [int] -and
+        $errorNumber -gt 0 -and $errorNumber -le 65535) { $stage += " W$errorNumber" }
     $line = $State['ConsoleSystemLine']
     if ($line -is [int] -and $line -gt 0 -and $line -lt 1000000) { return "$stage L$line" }
     $stage

@@ -350,12 +350,16 @@ if ($watch.ElapsedMilliseconds -gt 3000) {
         $desk.Clear()
         function Get-SystemCollectionWorkerPeer {
             param($Server,$OwnedJob,$ExpectedExecutable,$ExpectedDigest,$ExpectedSid,[ref]$IdentityHandle,$ExpectedProcessId)
-            throw [UnauthorizedAccessException]::new('PRIVATE-DIAGNOSTIC')
+            $denial=[ComponentModel.Win32Exception]::new(5,'PRIVATE-DIAGNOSTIC')
+            $denial.Data['SystemPeerStep']='PeerOpen'
+            throw $denial
         }
         $blocked = Invoke-SystemCollectionPlan -Plan $planResult.Plan -PlanDigest $planResult.Digest -ValidationScenario SyntheticSuccess
         Assert-Equal $true $blocked.runIntegrityCompromised 'a peer failure remains fatal'
         Assert-Equal $true $blocked.cleanup.verified 'unadmitted child is gone'
-        Assert-Equal $true ((Get-ConsoleSystemIntegrityReference $desk) -cmatch '^Peer L[1-9][0-9]*$') 'the fixed peer stage excludes the raw exception'
+        Assert-Equal $true ((Get-ConsoleSystemIntegrityReference $desk) -cmatch '^PeerOpen W5 L[1-9][0-9]*$') 'the fixed peer stage excludes the raw exception'
+        $desk.ConsoleSystemError='PRIVATE-DIAGNOSTIC'
+        Assert-Equal $true ((Get-ConsoleSystemIntegrityReference $desk) -cmatch '^PeerOpen L[1-9][0-9]*$') 'the error must be a bounded number'
         $desk.ConsoleSystemStop='PRIVATE-DIAGNOSTIC'
         $desk.ConsoleSystemLine='PRIVATE-DIAGNOSTIC'
         Assert-Equal 'Unclassified' (Get-ConsoleSystemIntegrityReference $desk) 'only fixed stage names and numeric locations can cross the bridge'

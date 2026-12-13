@@ -260,7 +260,13 @@ public partial class MainWindow
             "Setup" or "Broker" or "TaskIntent" or "TaskStart" or "Connection" =>
                 T("The app could not verify startup of the SYSTEM check.",
                   "La aplicación no pudo verificar el inicio de la comprobación de SYSTEM."),
-            "Hello" or "Peer" =>
+            "PeerOpen" or "PeerProcess" or "PeerImage" =>
+                T("Windows could not provide the process information needed to verify the SYSTEM worker.",
+                  "Windows no pudo proporcionar los datos necesarios para verificar el proceso de SYSTEM."),
+            "PeerPath" or "PeerDigest" =>
+                T("The app could not verify the SYSTEM executable.",
+                  "La aplicación no pudo verificar el ejecutable de SYSTEM."),
+            "Hello" or "Peer" or "PeerPipe" or "PeerPid" or "PeerJob" or "PeerIdentify" or "PeerToken" or "PeerSid" =>
                 T("The app could not verify the identity of the SYSTEM process.",
                   "La aplicación no pudo verificar la identidad del proceso de SYSTEM."),
             "Request" or "Read" or "Checkpoint" =>

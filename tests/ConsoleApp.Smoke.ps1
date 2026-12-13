@@ -160,7 +160,7 @@ try {
         if ($window.FindName('IdleNotice').Visibility -ne 'Collapsed' -or
             $window.FindName('Log').Text.Contains([Environment]::NewLine)) { throw 'Milestone did not clear warning in place' }
         'PASS: forward progress, duplicate rejection and minute-based inactivity notices without running a worker.'
-        foreach ($site in 'Peer','TaskIntent','Checkpoint','Catalog') {
+        foreach ($site in 'Peer','PeerOpen W5','PeerToken W5','PeerDigest','TaskIntent','Checkpoint','Catalog') {
             $failed=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment IDENTITY.SYSTEM_INTEGRITY_FAILED $site L123",-1,'',$false,'')
             $null=$notify.Invoke($window,@($failed))
             Invoke-WindowEvents

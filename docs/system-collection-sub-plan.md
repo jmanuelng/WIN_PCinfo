@@ -58,6 +58,8 @@ Why these details matter:
 - A LocalSystem provenance claim is emitted only after the worker token proves SID `S-1-5-18`. Synthetic validation instead records `Synthetic` and `localSystemIdentityVerified: false`.
 - A live failure before that proof records `NotStarted` and `localSystemIdentityVerified: false`; asking Windows for a SYSTEM token is never reported as proof that one executed.
 
+The coordinator holds a query-only process handle from peer admission through exit verification. It checks the image through that same handle. The identification check reads only the pipe client's thread token with TOKEN_QUERY and reverts before continuing. A failed query cannot substitute the coordinator's own identity. The private support reference distinguishes the failed peer check and can include a numeric Windows error (W) and source line (L). It excludes exception text, identifiers and paths.
+
 If any trust check fails, no evidence from that worker is accepted. A complete but malformed authenticated result is a protocol-integrity failure, not ordinary worker loss, and compromises run integrity. An ordinary activation failure, denial, incomplete frame paired with a verified worker exit, or timeout remains confined to the declared MDM Evidence Scope.
 
 ## Privacy and package ownership

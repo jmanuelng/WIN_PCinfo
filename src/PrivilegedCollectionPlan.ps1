@@ -2541,9 +2541,7 @@ namespace WinPCInfo.PrivilegedCollectionPlan
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, System.Text.StringBuilder path, ref int size);
-        [DllImport("kernel32.dll")]
-        private static extern bool CloseHandle(IntPtr handle);
+        private static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, System.Text.StringBuilder path, ref int size);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint GetProcessId(SafeProcessHandle process);
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -2562,23 +2560,27 @@ namespace WinPCInfo.PrivilegedCollectionPlan
         }
         public static SafeProcessHandle HoldProcessIdentity(int processId)
         {
-            IntPtr process = OpenProcess(0x1000, false, processId);
-            if (process == IntPtr.Zero) throw new InvalidOperationException("Unable to hold the worker identity.");
+            IntPtr process = OpenProcess(0x1000, false, processId); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (process == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             return new SafeProcessHandle(process, true);
         }
         public static string GetProcessImage(int processId)
         {
-            IntPtr process = OpenProcess(0x1000, false, processId); // PROCESS_QUERY_LIMITED_INFORMATION
-            if (process == IntPtr.Zero) throw new InvalidOperationException("Unable to inspect the owned worker image.");
-            try
-            {
-                int size = 32768;
-                var path = new System.Text.StringBuilder(size);
-                if (!QueryFullProcessImageName(process, 0, path, ref size))
-                    throw new InvalidOperationException("Unable to identify the owned worker image.");
-                return path.ToString();
-            }
-            finally { CloseHandle(process); }
+            using (var held = HoldProcessIdentity(processId))
+                return GetHeldProcessImage(held, processId);
+        }
+        public static string GetHeldProcessImage(SafeProcessHandle held, int expectedId)
+        {
+            // Query the same kernel object that pins the worker through cleanup.
+            // A second lookup by PID would require a new access decision.
+            if (held == null || held.IsClosed || held.IsInvalid || expectedId <= 0 ||
+                GetProcessId(held) != (uint)expectedId)
+                throw new InvalidOperationException("Worker identity is not pinned.");
+            int size = 32768;
+            var path = new System.Text.StringBuilder(size);
+            if (!QueryFullProcessImageName(held, 0, path, ref size))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return path.ToString();
         }
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint processId);
@@ -2586,22 +2588,36 @@ namespace WinPCInfo.PrivilegedCollectionPlan
         {
             uint processId;
             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out processId))
-                throw new InvalidOperationException("Unable to bind the worker process.");
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             return checked((int)processId);
         }
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool ImpersonateNamedPipeClient(SafePipeHandle pipe);
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool RevertToSelf();
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentThread();
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenThreadToken(IntPtr thread, uint access, bool openAsSelf, out SafeAccessTokenHandle token);
         public static string GetIdentificationSid(PipeStream pipe)
         {
             if (!ImpersonateNamedPipeClient(pipe.SafePipeHandle))
-                throw new InvalidOperationException("Unable to identify the pipe token.");
+            {
+                var failure = new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                failure.Data["SystemPeerStep"] = "PeerIdentify";
+                throw failure;
+            }
             try
             {
-                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent(true))
+                // Inspect only this thread's identification token. Request TOKEN_QUERY
+                // under the coordinator's access check, never fall back to its own SID.
+                SafeAccessTokenHandle token;
+                if (!OpenThreadToken(GetCurrentThread(), 0x0008, true, out token))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                using (token)
+                using (var identity = new System.Security.Principal.WindowsIdentity(token.DangerousGetHandle()))
                 {
-                    if (identity == null || identity.ImpersonationLevel != System.Security.Principal.TokenImpersonationLevel.Identification)
+                    if (identity.ImpersonationLevel != System.Security.Principal.TokenImpersonationLevel.Identification)
                         throw new InvalidOperationException("The worker did not restrict pipe identification.");
                     return identity.User.Value;
                 }

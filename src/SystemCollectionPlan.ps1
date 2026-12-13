@@ -1803,23 +1803,46 @@ function Get-SystemCollectionWorkerPeer {
         [Parameter(Mandatory)] [string] $ExpectedSid,
         [Parameter(Mandatory)] [ref] $IdentityHandle,
         [int] $ExpectedProcessId = 0)
-    $clientId=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetClientProcessId($Server)
-    if ($ExpectedProcessId -gt 0 -and $clientId -ne $ExpectedProcessId) { throw 'The SYSTEM pipe peer is not the expected worker.' }
-    $process=[Diagnostics.Process]::GetProcessById($clientId)
     $heldIdentity=$null
+    $process=$null
+    $step='PeerPipe'
     try {
-        # Process.Handle requests broad access; a standard coordinator needs
-        # only QUERY_LIMITED_INFORMATION to pin the authenticated PID lifetime.
-        $heldIdentity=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::HoldProcessIdentity($clientId)
-        if (-not $OwnedJob.ContainsProcess($clientId)) { throw 'The SYSTEM pipe peer is outside the owned worker Job.' }
-        if ([WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetIdentificationSid($Server) -cne $ExpectedSid) {
-            throw 'The SYSTEM pipe token does not match the required authority.'
+        $clientId=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetClientProcessId($Server)
+        $step='PeerPid'
+        if ($ExpectedProcessId -gt 0 -and $clientId -ne $ExpectedProcessId) {
+            throw 'The SYSTEM pipe peer is not the expected worker.'
         }
-        $image=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetProcessImage($clientId)
-        if (-not [IO.Path]::GetFullPath($image).Equals([IO.Path]::GetFullPath($ExpectedExecutable),[StringComparison]::OrdinalIgnoreCase) -or
-            (Get-SystemCollectionSha256 -Bytes ([IO.File]::ReadAllBytes($image))) -cne $ExpectedDigest) { throw 'The SYSTEM worker image is not admitted.' }
+        $step='PeerOpen'
+        $heldIdentity=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::HoldProcessIdentity($clientId)
+        $step='PeerProcess'
+        $process=[Diagnostics.Process]::GetProcessById($clientId)
+        $step='PeerJob'
+        if (-not $OwnedJob.ContainsProcess($clientId)) { throw 'The SYSTEM pipe peer is outside the owned worker Job.' }
+        $step='PeerToken'
+        $sid=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetIdentificationSid($Server)
+        $step='PeerSid'
+        if ($sid -cne $ExpectedSid) { throw 'The SYSTEM pipe token does not match the required authority.' }
+        $step='PeerImage'
+        $image=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetHeldProcessImage($heldIdentity,$clientId)
+        $step='PeerPath'
+        if (-not [IO.Path]::GetFullPath($image).Equals([IO.Path]::GetFullPath($ExpectedExecutable),[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'The SYSTEM worker image path is not admitted.'
+        }
+        $step='PeerDigest'
+        if ((Get-SystemCollectionSha256 -Bytes ([IO.File]::ReadAllBytes($image))) -cne $ExpectedDigest) {
+            throw 'The SYSTEM worker image digest is not admitted.'
+        }
         $IdentityHandle.Value=$heldIdentity; $heldIdentity=$null
         $result=$process; $process=$null; $result
+    }
+    catch {
+        # Method invocation failures can otherwise point only at the outer caller.
+        if ($step -ceq 'PeerToken' -and $_.Exception.GetBaseException().Data['SystemPeerStep'] -ceq 'PeerIdentify') {
+            $step='PeerIdentify'
+        }
+        $_.Exception.Data['SystemPeerStep']=$step
+        if ($null -ne $_.InvocationInfo) { $_.Exception.Data['SystemPeerLine']=[int]$_.InvocationInfo.ScriptLineNumber }
+        throw
     }
     finally {
         if ($null -ne $process) { $process.Dispose() }
@@ -2350,6 +2373,16 @@ function Invoke-SystemCollectionPlan {
         $coverageState = [string] $disposition.coverageState
         $runIntegrityCompromised = [bool] $disposition.runIntegrityCompromised
         if ($runIntegrityCompromised -and $null -ne $desk) {
+            if ($verificationStep -ceq 'Peer') {
+                $detail = $_.Exception.Data['SystemPeerStep']
+                if ($detail -is [string]) { $verificationStep = $detail }
+                $location = $_.Exception.Data['SystemPeerLine']
+                if ($location -is [int]) { $verificationLine = $location }
+                $nativeError = $_.Exception.GetBaseException()
+                if ($nativeError -is [ComponentModel.Win32Exception]) {
+                    $desk.Value.State.ConsoleSystemError = [int]$nativeError.NativeErrorCode
+                }
+            }
             $desk.Value.State.ConsoleSystemStop = $verificationStep
             $desk.Value.State.ConsoleSystemLine = $verificationLine
         }

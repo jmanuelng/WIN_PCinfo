@@ -31,7 +31,15 @@ try {
     $hello=Read-BoundedCollectionChannelFrame -Stream $server -MaximumBytes 8192 -CancellationToken $deadline.Token
     $identityHandle=$null
     $peer=Get-SystemCollectionWorkerPeer -Server $server -OwnedJob $job -ExpectedExecutable $executable -ExpectedDigest $digest -ExpectedSid $sid -ExpectedProcessId 0 -IdentityHandle ([ref]$identityHandle)
-    try {Assert-Equal $worker.Id $peer.Id 'kernel worker admission needs no equality with unrelated scheduler-engine PID'} finally {$peer.Dispose();$identityHandle.Dispose()}
+    try {
+        Assert-Equal $worker.Id $peer.Id 'kernel worker admission needs no equality with unrelated scheduler-engine PID'
+        Assert-Equal $executable ([WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetHeldProcessImage($identityHandle,$peer.Id)) 'read the image through the pinned identity'
+        $wrongPin=$false
+        try { [void][WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetHeldProcessImage($identityHandle,$PID) }
+        catch { $wrongPin=$true }
+        Assert-Equal $true $wrongPin 'an unrelated pinned process cannot supply the image'
+    } finally {$peer.Dispose();$identityHandle.Dispose()}
+    $expectedSteps=@{WrongJob='PeerJob';WrongSid='PeerSid';WrongImage='PeerPath';WrongDigest='PeerDigest';WrongPid='PeerPid'}
     foreach($case in @('WrongJob','WrongSid','WrongImage','WrongDigest','WrongPid')) {
         $identityHandle=$null
         $arguments=@{Server=$server;OwnedJob=$job;ExpectedExecutable=$executable;ExpectedDigest=$digest;ExpectedSid=$sid;ExpectedProcessId=$worker.Id;IdentityHandle=([ref]$identityHandle)}
@@ -43,7 +51,10 @@ try {
             WrongPid {$arguments.ExpectedProcessId=$PID}
         }
         $rejected=$false
-        try {$unexpected=Get-SystemCollectionWorkerPeer @arguments; $unexpected.Dispose();$identityHandle.Dispose()} catch {$rejected=$true}
+        try {$unexpected=Get-SystemCollectionWorkerPeer @arguments; $unexpected.Dispose();$identityHandle.Dispose()} catch {
+            $rejected=$true
+            Assert-Equal $expectedSteps[$case] ([string]$_.Exception.Data['SystemPeerStep']) "$case has a distinct support reference"
+        }
         Assert-Equal $true $rejected "$case cannot enter the SYSTEM plan"
         Assert-Equal $true ($null -eq [Security.Principal.WindowsIdentity]::GetCurrent($true)) 'identification always reverts the thread token'
     }
