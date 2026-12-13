@@ -4,6 +4,8 @@ WIN-PCInfo observes a narrow set of local certificate facts that may help a migr
 
 The operation is frozen in the Preparation Summary before approval. It runs as the Assessment User in the active PowerShell host only after that executable has a valid Microsoft Corporation Authenticode signature, without elevation, network access, installation, prompts, downloads, or certificate-store writes. The exact policy is [`2.0.0-preview.1-certificate-trust.json`](spec/releases/2.0.0-preview.1-certificate-trust.json).
 
+The verified Assessment User may have a traditional Windows account SID or a canonical Microsoft Entra cloud SID. Before any store read, both the coordinator and the isolated worker require the same non-elevated user token identity. A missing or malformed identifier leaves all purposes unavailable. A different or elevated caller is denied.
+
 ## The six purposes
 
 The collector keeps purpose and source together:

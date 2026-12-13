@@ -270,7 +270,24 @@ function Test-CertificateTrustPayload {
 
 function Test-CertificateTrustSid {
     param([string]$Sid)
-    try{$parsed=[Security.Principal.SecurityIdentifier]::new($Sid);$parsed.IsAccountSid()}catch{$false}
+    try {
+        $parsed = [Security.Principal.SecurityIdentifier]::new($Sid)
+        if ($parsed.Value -cne $Sid) { return $false }
+        # IsAccountSid excludes Entra cloud SIDs. Accept only the canonical
+        # four-part object identifier. Both processes still verify the token.
+        return $parsed.IsAccountSid() -or $Sid -cmatch '\AS-1-12-1(?:-[0-9]+){4}\z'
+    } catch { $false }
+}
+
+function Get-CertificateTrustCaller {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        [pscustomobject]@{
+            Sid = $identity.User.Value
+            Administrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        }
+    } finally { $identity.Dispose() }
 }
 
 function New-CertificateTrustGapPayload {
@@ -420,9 +437,11 @@ function Invoke-CertificateTrustCollection {
     $started=[DateTimeOffset]::UtcNow;$completed=$null
     if($Live){
         if(-not (Test-CertificateTrustSid $AssessmentUserSid)){$payload=New-CertificateTrustGapPayload $Policy Unavailable 'CERTIFICATE.ASSESSMENT_USER_CONTEXT_UNAVAILABLE'}else{
-            $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
-            try{$processSid=[string]$identity.User.Value;$administrator=[Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}finally{$identity.Dispose()}
-            if($processSid -ne $AssessmentUserSid -or $administrator){$payload=New-CertificateTrustGapPayload $Policy Denied 'CERTIFICATE.ASSESSMENT_USER_CONTEXT_REQUIRED' $(if($processSid -ne $AssessmentUserSid){'AlternateAdministrator'}else{'SameUser'}) Administrator}else{
+            $caller = Get-CertificateTrustCaller
+            if ($caller.Sid -cne $AssessmentUserSid -or $caller.Administrator) {
+                $relationship = if ($caller.Sid -cne $AssessmentUserSid) { 'AlternateAdministrator' } else { 'SameUser' }
+                $payload = New-CertificateTrustGapPayload $Policy Denied 'CERTIFICATE.ASSESSMENT_USER_CONTEXT_REQUIRED' $relationship Administrator
+            } else {
                 $snapshot=Invoke-BoundedCertificateTrustSnapshot -Policy $Policy -AssessmentUserSid $AssessmentUserSid;$started=$snapshot.startedAt;$completed=$snapshot.completedAt
                 if($snapshot.succeeded){$payload=$snapshot.payload}else{
                     $state = switch ($snapshot.reasonCode) {

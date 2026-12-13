@@ -132,6 +132,35 @@ $wrongPurposeStore.candidates[0].storeLocation = 'CurrentUser'
 Assert-Equal $false (Test-CertificateTrustPayload -Payload $wrongPurposeStore -Policy $policy) `
     'a globally valid store cannot be relabeled as the wrong purpose source'
 
+# Exercise the live decision path with a fixed caller and a stubbed snapshot.
+# No Windows certificate store is opened. SID shape never authorizes a read.
+& {
+    $entra = 'S-1-12-1-100-200-300-400'
+    $caller = [pscustomobject]@{Sid=$entra;Administrator=$false}
+    function Get-CertificateTrustCaller { $caller }
+    function Invoke-BoundedCertificateTrustSnapshot($Policy, $AssessmentUserSid) {
+        if ($caller.Administrator -or $AssessmentUserSid -cne $entra -or $caller.Sid -cne $entra) {
+            throw 'Unauthorized snapshot'
+        }
+        $now = [DateTimeOffset]::UtcNow
+        [pscustomobject]@{startedAt=$now;completedAt=$now;succeeded=$true
+            payload=New-CertificateTrustSyntheticPayload -Scenario ValidTrusted -Policy $Policy}
+    }
+    $same = Invoke-CertificateTrustCollection -Policy $policy -Live -AssessmentUserSid $entra
+    Assert-Equal 0 @($same.payload.scopeStates | Where-Object reasonCode -eq 'CERTIFICATE.ASSESSMENT_USER_CONTEXT_UNAVAILABLE').Count 'verified Entra caller reaches the source'
+    Assert-Equal 1 @($same.payload.candidates).Count 'the synthetic certificate result survives admission'
+    Assert-Equal $true (Test-CertificateTrustSid 'S-1-5-21-100-200-300-1001') 'traditional account SID still admitted'
+    foreach ($bad in '','S-1-5-18','S-1-5-32-544','S-1-12-1-1-2-3','S-1-12-1-1-2-3-4-5','S-1-12-2-1-2-3-4','S-1-12-1-1-2-3-4294967296') {
+        Assert-Equal $false (Test-CertificateTrustSid $bad) 'malformed, service and unrelated SID forms are ineligible'
+    }
+    foreach ($asAdmin in $false,$true) {
+        $caller.Administrator = $asAdmin
+        $caller.Sid = if ($asAdmin) { $entra } else { 'S-1-12-1-100-200-300-401' }
+        $blocked = Invoke-CertificateTrustCollection -Policy $policy -Live -AssessmentUserSid $entra
+        Assert-Equal 6 @($blocked.payload.scopeStates | Where-Object state -eq Denied).Count 'different or elevated caller cannot collect'
+    }
+}
+
 $invalidUser = Invoke-CertificateTrustCollection -Policy $policy -Live -AssessmentUserSid 'not-a-sid'
 Assert-Equal 'CompletedWithGaps' $invalidUser.state `
     'an unverifiable Assessment User fails safely before a store is opened'
