@@ -20,6 +20,21 @@ $testRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot ('.test-output/tas
 $allowedRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot '.test-output')) + [IO.Path]::DirectorySeparatorChar
 if (-not $testRoot.StartsWith($allowedRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid synthetic recovery root.' }
 $null = [IO.Directory]::CreateDirectory($testRoot)
+# Load only the read-only helpers, never the bridge entry point.
+$bridgePath = Join-Path $repositoryRoot 'src/ConsoleEngine/Bridge.ps1'
+$ast = [Management.Automation.Language.Parser]::ParseFile($bridgePath,[ref]$null,[ref]$null)
+foreach ($function in $ast.FindAll({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -in @('Assert-LocalItem','Get-ConsoleRecoveryStatus','Get-ConsoleCleanupReference')
+},$false)) { . ([scriptblock]::Create($function.Extent.Text)) }
+$terminal = [pscustomobject]@{ reasonCode='RUN.CLEANUP_INCOMPLETE' }
+Assert-Equal 'SYSTEM.WORKER_UNVERIFIED' (Get-ConsoleCleanupReference $terminal @{
+    ConsoleCleanupReason='SYSTEM.WORKER_UNVERIFIED'
+}) 'specific worker reason survives terminal aggregation'
+Assert-Equal 'RUN.CLEANUP_INCOMPLETE' (Get-ConsoleCleanupReference $terminal @{
+    ConsoleCleanupReason='RUN.PRIVATE_DATA'
+}) 'unrecognized codes cannot disclose private data'
 $script:taskDefinition = [pscustomobject]@{
     RegistrationInfo=[pscustomobject]@{ Description='Synthetic owned SYSTEM task' }
     Principal=[pscustomobject]@{ UserId='SYSTEM'; LogonType=5; RunLevel=1 }
@@ -42,10 +57,25 @@ $script:recoveryFolder | Add-Member ScriptMethod DeleteTask { param($Name,$Flags
 function Get-SystemTaskRecoveryFolder { $script:recoveryFolder }
 function Get-SystemTaskRecoveryInstances { param($TaskName); @() }
 try {
+    $observationRoot = Join-Path $testRoot 'recovery-base'
+    Assert-Equal 'NO_FOLDER' (Get-ConsoleRecoveryStatus $observationRoot) 'missing folder is never created'
+    Assert-Equal $false (Test-Path -LiteralPath $observationRoot) 'inspection is read-only'
+    Assert-Equal 'NO_JOURNAL' (Get-ConsoleRecoveryStatus $testRoot) 'no journal is not proof of cleanup'
     $context=New-EvidenceWorkspaceFixtureContext -Boundary ([pscustomobject]@{CaseRoot=$testRoot})
+    Assert-Equal 'OWNER_ACTIVE' (Get-ConsoleRecoveryStatus $observationRoot) 'live owner is not stale'
     Register-SystemCollectionTaskOwnership -JournalPath $context.Journal.journalPath `
         -TaskName ('WINPCInfo-SystemCollection-v1-' + [guid]::NewGuid().ToString('N')) -Definition $script:taskDefinition
     Set-EvidenceWorkspaceFixtureOwnerStale -JournalPath $context.Journal.journalPath
+    $before = (Get-FileHash -LiteralPath $context.Journal.journalPath).Hash
+    Assert-Equal 'TASK_PRESENT' (Get-ConsoleRecoveryStatus $observationRoot) 'one exact task observed without removal'
+    Assert-Equal $false $script:taskDeleted 'observation never deletes a task'
+    function Get-SystemTaskRecoveryFolder { throw [UnauthorizedAccessException]::new() }
+    Assert-Equal 'TASK_QUERY_UNVERIFIED' (Get-ConsoleRecoveryStatus $observationRoot) 'denied query does not imply absence'
+    function Get-SystemTaskRecoveryFolder { $script:recoveryFolder }
+    $script:taskPresent=$false
+    Assert-Equal 'TASK_PROOF_MISSING' (Get-ConsoleRecoveryStatus $observationRoot) 'missing registration cannot confirm worker exit'
+    Assert-Equal $before (Get-FileHash -LiteralPath $context.Journal.journalPath).Hash 'observation never updates journal'
+    $script:taskPresent=$true
     $engineStart=[Diagnostics.ProcessStartInfo]::new()
     $engineStart.FileName=Join-Path $PSHOME 'pwsh.exe'; $engineStart.UseShellExecute=$false; $engineStart.CreateNoWindow=$true
     foreach($argument in @('-NoLogo','-NoProfile','-Command','[Threading.Thread]::Sleep(30000)')) { $engineStart.ArgumentList.Add($argument) }
@@ -81,6 +111,7 @@ try {
     Set-EvidenceWorkspaceFixtureOwnerStale -JournalPath $second.Journal.journalPath
     $script:taskPresent=$false
     function Get-SystemTaskRecoveryInstances { param($TaskName); [pscustomobject]@{Path=('\'+$TaskName)} }
+    Assert-Equal 'COLLECTION_AFTER_TASK' (Get-ConsoleRecoveryStatus (Join-Path $secondRoot 'recovery-base')) 'phase is observation only'
     $survivingInstance=Invoke-StaleRunRecovery -JournalPath $second.Journal.journalPath
     Assert-Equal 'CleanupIncomplete' $survivingInstance.outcome 'a currently observed instance overrides an older absence witness'
     function Get-SystemTaskRecoveryInstances { param($TaskName); @() }

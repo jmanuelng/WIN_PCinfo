@@ -2542,6 +2542,22 @@ namespace WinPCInfo.PrivilegedCollectionPlan
         private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, System.Text.StringBuilder path, ref int size);
         [DllImport("kernel32.dll")]
         private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetProcessId(SafeProcessHandle process);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint code);
+
+        // Process.HasExited can require SYNCHRONIZE on a newly opened handle.
+        // Check the exact identity held since SYSTEM peer verification instead.
+        // A failed query or STILL_ACTIVE (including an ambiguous exit 259)
+        // cannot establish absence. The separate Job check remains mandatory.
+        public static bool ConfirmExit(SafeProcessHandle held, int expectedProcessId)
+        {
+            uint code;
+            return held != null && !held.IsInvalid && !held.IsClosed &&
+                expectedProcessId > 0 && GetProcessId(held) == (uint)expectedProcessId &&
+                GetExitCodeProcess(held, out code) && code != 259;
+        }
         public static SafeProcessHandle HoldProcessIdentity(int processId)
         {
             IntPtr process = OpenProcess(0x1000, false, processId);
@@ -2827,6 +2843,7 @@ function Wait-PrivilegedCollectionOwnedTreeAbsent {
     param(
         [Parameter()] $OwnedJob,
         [Parameter()] [AllowNull()] [System.Diagnostics.Process] $WorkerRoot,
+        [Parameter()] [AllowNull()] [Microsoft.Win32.SafeHandles.SafeProcessHandle] $WorkerIdentityHandle,
         [Parameter(Mandatory)] [ValidateRange(0, 10000)] [int] $MaximumMilliseconds
     )
 
@@ -2838,7 +2855,13 @@ function Wait-PrivilegedCollectionOwnedTreeAbsent {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     do {
         $jobEmpty = $null -eq $OwnedJob -or $OwnedJob.IsEmpty()
-        $rootExited = if ($null -eq $WorkerRoot) {
+        $rootExited = if ($null -ne $WorkerIdentityHandle) {
+            try {
+                $null -ne $WorkerRoot -and [WinPCInfo.PrivilegedCollectionPlan.PipePeer]::ConfirmExit(
+                    $WorkerIdentityHandle, $WorkerRoot.Id)
+            } catch { $false }
+        }
+        elseif ($null -eq $WorkerRoot) {
             $true
         }
         else {

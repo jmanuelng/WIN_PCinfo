@@ -2,7 +2,7 @@
 # engine files open and sends consent only for the options it displayed.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [ValidateSet('Run','Open')] [string] $Action,
+    [Parameter(Mandatory)] [ValidateSet('Run','Open','Inspect')] [string] $Action,
     [Parameter(Mandatory)] [string] $Application,
     [Parameter(Mandatory)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $ApplicationSha256,
     [string] $Folder,
@@ -49,6 +49,97 @@ function Assert-LocalItem([string] $Path, [switch] $Directory) {
     $full
 }
 
+function Get-ConsoleRecoveryStatus([string] $Destination) {
+    # Observation only. Never follow workspace or package paths from a journal,
+    # call recovery, enumerate unrelated tasks, or return user-controlled text.
+    try {
+        try { $root = Assert-LocalItem $Destination -Directory }
+        catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { return 'NO_FOLDER' }
+        $matchesFound = @([IO.Directory]::EnumerateFileSystemEntries($root, 'WINPCInfo-Recovery-v1-*') |
+            Select-Object -First 2)
+        if ($matchesFound.Count -eq 0) { return 'NO_JOURNAL' }
+        if ($matchesFound.Count -gt 1) { return 'MULTIPLE_JOURNALS' }
+
+        $directory = Assert-LocalItem $matchesFound[0] -Directory
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $sid = $identity.User.Value } finally { $identity.Dispose() }
+        if (-not (Test-EvidenceAccessBoundary -LiteralPath $directory -ExpectedOwnerSid $sid)) {
+            return 'ACCESS_UNVERIFIED'
+        }
+        $policy = (Get-EvidenceWorkspacePolicy).journal
+        $entries = @([IO.Directory]::EnumerateFileSystemEntries($directory) | Select-Object -First 2)
+        if ($entries.Count -ne 1 -or [IO.Path]::GetFileName($entries[0]) -cne $policy.fileName) {
+            return 'JOURNAL_INCOMPLETE'
+        }
+        $path = Assert-LocalItem $entries[0]
+        $pin = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+        try {
+            if ($pin.Length -gt $policy.maximumUtf8Bytes) { return 'JOURNAL_INVALID' }
+            try { $journal = Read-RunRecoveryJournal -LiteralPath $path }
+            catch { return 'JOURNAL_INVALID' }
+        } finally { $pin.Dispose() }
+        if ($journal.owner.initiatingUserSid -cne $sid -or
+            [IO.Path]::GetFileName($directory) -cne ('WINPCInfo-Recovery-v1-' + $journal.runId)) {
+            return 'OWNER_UNVERIFIED'
+        }
+        switch (Get-RunRecoveryOwnerState -Owner $journal.owner) {
+            'Live' { return 'OWNER_ACTIVE' }
+            'Stale' { break }
+            default { return 'OWNER_UNVERIFIED' }
+        }
+        if ($journal.PSObject.Properties['systemTasks'] -and @($journal.systemTasks).Count -gt 0) {
+            $task = $journal.systemTasks[0]
+            if (@($journal.systemTasks).Count -ne 1 -or
+                $task.taskName -cnotmatch '\AWINPCInfo-SystemCollection-v1-[0-9a-f]{32}\z') {
+                return 'JOURNAL_INVALID'
+            }
+            try { $scheduler = Get-SystemTaskRecoveryFolder }
+            catch { return 'TASK_QUERY_UNVERIFIED' }
+            try {
+                $registered = $scheduler.GetTask($task.taskName)
+                if ($null -eq $registered) { return 'TASK_QUERY_UNVERIFIED' }
+                return 'TASK_PRESENT'
+            }
+            catch {
+                if (-not (Test-SystemTaskNotFound -Exception $_.Exception)) { return 'TASK_QUERY_UNVERIFIED' }
+            }
+            if (-not $task.absenceVerified) { return 'TASK_PROOF_MISSING' }
+        }
+        switch -CaseSensitive ($journal.cleanup.lastReasonCode) {
+            'RECOVERY.OWNERSHIP_UNVERIFIED' { return 'OWNERSHIP_UNVERIFIED' }
+            'RECOVERY.SYSTEM_TASK_UNVERIFIED' { return 'TASK_RECOVERY_UNVERIFIED' }
+            'RECOVERY.CLEANUP_FAILED' { return 'CLEANUP_FAILED' }
+        }
+        if ($journal.phase -cin @('Preparation','Collection','Packaging','Viewing','Cleanup','Terminal')) {
+            $code = $journal.phase.ToUpperInvariant()
+            if ($journal.PSObject.Properties['systemTasks'] -and @($journal.systemTasks).Count) {
+                return $code + '_AFTER_TASK'
+            }
+            return $code
+        }
+        return 'PHASE_UNKNOWN'
+    }
+    catch { return 'CHECK_UNAVAILABLE' }
+}
+
+function Get-ConsoleCleanupReference($Terminal, $State) {
+    $code = [string]$Terminal.reasonCode
+    if ($State.ContainsKey('ConsoleCleanupReason')) { $code = [string]$State['ConsoleCleanupReason'] }
+    if ($code -cin @(
+        'RECOVERY.DELIBERATE_ACTION_REQUIRED','RECOVERY.JOURNAL_LIMIT','RECOVERY.LIVE_OWNER',
+        'RECOVERY.OWNER_UNVERIFIED','RECOVERY.OWNERSHIP_UNVERIFIED','RECOVERY.SYSTEM_TASK_UNVERIFIED',
+        'RECOVERY.JOURNAL_INVALID','RECOVERY.JOURNAL_WRITE_INTERRUPTED','RECOVERY.JOURNAL_OWNERSHIP_UNVERIFIED',
+        'RECOVERY.JOURNAL_REMOVAL_UNVERIFIED','RECOVERY.CLEANUP_FAILED','RECOVERY.FINALIZED_PACKAGE_PRESERVED',
+        'SYSTEM.WORKER_UNVERIFIED','SYSTEM.TASK_UNVERIFIED','SYSTEM.CHANNEL_UNVERIFIED','SYSTEM.CLEANUP_INCOMPLETE',
+        'RUN.RECOVERY_CHECK','RUN.RETAIN_RESULT','RUN.JOURNAL_CREATION','GUI.WORKER_FAILED',
+        'FIRMWARE.PRIVILEGE_CLEANUP_INCOMPLETE','IDENTITY.SYSTEM_CLEANUP_INCOMPLETE','IDENTITY.RULE_CLEANUP_INCOMPLETE',
+        'IDENTITY.COLLECTOR_CLEANUP_INCOMPLETE','RESOURCE.COLLECTOR_CLEANUP_INCOMPLETE','NETWORK.COLLECTOR_CLEANUP_INCOMPLETE',
+        'SOFTWARE.COLLECTOR_CLEANUP_INCOMPLETE','CERTIFICATE.COLLECTOR_CLEANUP_INCOMPLETE','CONNECTIVITY.COLLECTOR_CLEANUP_INCOMPLETE',
+        'DEVICE_READINESS.COLLECTOR_CLEANUP_INCOMPLETE','DEVICE_READINESS.CLEANUP_INCOMPLETE','DEVICE_READINESS.PACKAGE_CLEANUP_INCOMPLETE'
+    )) { return $code }
+    'RUN.CLEANUP_INCOMPLETE'
+}
+
 function Open-ConsoleResult {
     $script:failure = 'Open'
     $path = Assert-LocalItem $Package
@@ -77,7 +168,7 @@ function Open-ConsoleResult {
         }
         $view = Open-EvidenceViewingSession -PackagePath $path -RequestedArtifact assessment-report.html `
             -ViewingBasePath ([IO.Path]::GetDirectoryName($path))
-        if ($view.state -eq 'CleanupIncomplete') { $script:failure='Cleanup' }
+        if ($view.state -eq 'CleanupIncomplete') { $script:failure='Cleanup VIEW.CLEANUP_INCOMPLETE' }
         if ($view.state -cne 'Opened' -or -not $view.verified) { throw 'Viewing failed.' }
         try {
             if ((Get-FileHash -LiteralPath $view.artifactPath).Hash -ine $digest) { throw 'Viewing bytes changed.' }
@@ -89,7 +180,7 @@ function Open-ConsoleResult {
             $closed = Close-EvidenceViewingSession $view
             if (-not $closed.verified -or $closed.state -cne 'Closed' -or [IO.File]::Exists($view.artifactPath) -or
                 [IO.File]::Exists($view.journalPath) -or [IO.Directory]::Exists($view.workspacePath)) {
-                $script:failure='Cleanup'
+                $script:failure='Cleanup VIEW.CLEANUP_INCOMPLETE'
                 throw 'Viewing cleanup incomplete.'
             }
         }
@@ -206,7 +297,7 @@ function Invoke-ConsoleRun {
             Set-StatusDeskDecision $session $false 'abort'
             $deadline = [Diagnostics.Stopwatch]::StartNew()
             while (-not (Complete-StatusDeskSession $session)) {
-                if ($deadline.Elapsed.TotalSeconds -gt 90) { $script:failure='Cleanup'; throw 'Worker unverified.' }
+                if ($deadline.Elapsed.TotalSeconds -gt 90) { $script:failure='Cleanup HOST.WORKER_STOP'; throw 'Worker unverified.' }
                 Start-Sleep -Milliseconds 100
             }
         }
@@ -215,9 +306,9 @@ function Invoke-ConsoleRun {
         $transport.Cancellation.Dispose()
     }
     $terminal = & $modules.convertFromJsonCommand -InputObject $transport.State.Terminal
-    if ($terminal.outcome -eq 'CleanupIncomplete' -or
+    if ($terminal.outcome -eq 'CleanupIncomplete' -or $terminal.reasonCode -eq 'RECOVERY.DELIBERATE_ACTION_REQUIRED' -or
         ($terminal.PSObject.Properties['cleanup'] -and $terminal.cleanup.required -and -not $terminal.cleanup.verified)) {
-        $script:failure = 'Cleanup'
+        $script:failure = 'Cleanup ' + (Get-ConsoleCleanupReference $terminal $transport.State)
         throw 'Assessment cleanup incomplete.'
     }
     if ($invalid) { $script:failure='Folder'; throw 'Unapproved preparation.' }
@@ -304,11 +395,16 @@ try {
         }
         Invoke-ConsoleRun
     }
+    elseif ($Action -eq 'Inspect') {
+        if ($Demo -or $Folder -or $Package) { throw 'Only the private default folder is supported.' }
+        $default = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'WIN-PCInfo', 'Evaluations')
+        Write-ConsoleEvent Inspected (Get-ConsoleRecoveryStatus $default)
+    }
     else { Open-ConsoleResult }
     exit 0
 }
 catch {
-    if ($_.Exception.Data['OwnedCleanupUnverified']) { $failure='Cleanup' }
+    if ($_.Exception.Data['OwnedCleanupUnverified']) { $failure='Cleanup HOST.OWNED_CLEANUP' }
     if ($failure -eq 'Engine' -and $null -ne $_.InvocationInfo) {
         $failure = 'Assessment BRIDGE L' + [int]$_.InvocationInfo.ScriptLineNumber
     }

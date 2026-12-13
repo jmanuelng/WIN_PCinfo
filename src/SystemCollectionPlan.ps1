@@ -2281,7 +2281,7 @@ function Invoke-SystemCollectionPlan {
     finally {
         if ($null -ne $server) { $server.Dispose(); $pipeAbsent = $true }
         $workerTreeAbsent = Wait-PrivilegedCollectionOwnedTreeAbsent -OwnedJob $ownedJob `
-            -WorkerRoot $worker -MaximumMilliseconds ([int] $policy.deadlines.cancellationGraceMilliseconds)
+            -WorkerRoot $worker -WorkerIdentityHandle $workerIdentityHandle -MaximumMilliseconds ([int] $policy.deadlines.cancellationGraceMilliseconds)
         if (-not $workerTreeAbsent -and $null -ne $ownedJob) {
             $terminationIssued = $ownedJob.Terminate()
             # TerminateJobObject and KILL_ON_JOB_CLOSE initiate whole-tree
@@ -2294,7 +2294,7 @@ function Invoke-SystemCollectionPlan {
             $ownedJob = $null
             $workerTreeAbsent = $terminationIssued -and (
                 Wait-PrivilegedCollectionOwnedTreeAbsent -OwnedJob $null `
-                    -WorkerRoot $worker `
+                    -WorkerRoot $worker -WorkerIdentityHandle $workerIdentityHandle `
                     -MaximumMilliseconds ([int] $policy.deadlines.terminationVerificationMilliseconds)
             )
         }

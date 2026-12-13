@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     private enum Page
     {
         Welcome, Options, Review, Running, ConfirmCancel, Cancelling, Declined, Cancelled,
-        Results, Opening, Viewing, ClosingReport, Setup, Failure, ShuttingDown
+        Results, Opening, Viewing, ClosingReport, Setup, Inspection, Failure, ShuttingDown
     }
 
     private readonly ConsoleEngine engine;
@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private readonly Border session = new();
     private readonly List<string> phases = new();
     private Page page;
+    private string inspection = "";
     private bool spanish = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "es";
     private bool reportSpanish;
     private bool localOnly;
@@ -137,6 +138,7 @@ public partial class MainWindow : Window
             case Page.Opening:
             case Page.ClosingReport: Results(); break;
             case Page.Setup: ShowRequirements(); break;
+            case Page.Inspection: ShowInspection(); break;
             case Page.Failure: Failure(); break;
             default: Stopped(); break;
         }
@@ -262,6 +264,10 @@ public partial class MainWindow : Window
         if (page == Page.ShuttingDown && update.Kind != "Failed") return;
         switch (update.Kind)
         {
+            case "Inspected":
+                inspection = update.Message;
+                Go(Page.Inspection);
+                break;
             case "Completed":
                 package = update.Package;
                 gaps = update.Gaps;
@@ -289,7 +295,8 @@ public partial class MainWindow : Window
     {
         if (shutdownComplete) return;
         if (page is not (Page.Running or Page.ConfirmCancel or Page.Cancelling or
-            Page.Opening or Page.Viewing or Page.ClosingReport or Page.ShuttingDown)) return;
+            Page.Opening or Page.Viewing or Page.ClosingReport or Page.ShuttingDown) &&
+            !(page == Page.Inspection && inspection.Length == 0)) return;
         args.Cancel = true;
         if (page == Page.ShuttingDown) return;
         Go(Page.ShuttingDown);

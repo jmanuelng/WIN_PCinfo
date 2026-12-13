@@ -1,7 +1,7 @@
 {
   "kind": "ControlledAssessmentClosedDiskWriterInventory",
   "version": "1.2.0",
-  "candidateSha256": "6bf1e8b54f1a510d088b9c67d84dd69d849bc76559bbd3358de0c11ec523e5f1",
+  "candidateSha256": "6bedb9bf813967bb3eed37ee07f61877b3325fefb54944e7e0adb4da4774d2db",
   "harnessSha256": "dd3fe5970964ba084841fce7a1c4bbd97aa784cd598f3c80cd3fe81792c3b2d0",
   "scope": "OrdinaryControlledAssessmentWpfViewingAndFinitePrivilegedFaultWitnesses",
   "writers": [

@@ -67,6 +67,44 @@ public partial class MainWindow
         Actions.Children.Add(ActionButton("Restart", T("Start again", "Empezar de nuevo"), Restart));
     }
 
+    private void ShowInspection()
+    {
+        TitleAndLead(T("Previous run", "Ejecución anterior"),
+            T("This check reads recovery information in the default folder. It does not open reports or start an assessment.",
+              "Se revisan los datos de recuperación de la carpeta predeterminada. No se abren informes ni se inicia una evaluación."));
+        if (inspection.Length == 0)
+        {
+            Detail("steps", T("Checking…", "Revisando…"), T("No changes are made.", "No se realizan cambios."));
+            return;
+        }
+        string message = inspection switch
+        {
+            "NO_FOLDER" or "NO_JOURNAL" => T("No recovery record was found here. This check cannot confirm cleanup.",
+                "No se encontró un registro de recuperación aquí. No se puede confirmar la limpieza."),
+            "MULTIPLE_JOURNALS" => T("Several recovery records were found. No run was selected.",
+                "Se encontraron varios registros de recuperación. No se eligió ninguna ejecución."),
+            "OWNER_ACTIVE" => T("The application that owns this run is still active.",
+                "La aplicación responsable de esta ejecución sigue activa."),
+            "TASK_PRESENT" => T("Windows still lists a task with the recorded name.",
+                "Windows aún muestra una tarea con el nombre registrado."),
+            "TASK_PROOF_MISSING" => T("The task was not found. The record does not confirm its worker stopped.",
+                "No se encontró la tarea. El registro no confirma que su proceso se haya detenido."),
+            "TASK_QUERY_UNVERIFIED" => T("Windows could not confirm the status of the recorded task.",
+                "Windows no pudo confirmar el estado de la tarea registrada."),
+            "CHECK_UNAVAILABLE" or "JOURNAL_INVALID" or "ACCESS_UNVERIFIED" or "OWNER_UNVERIFIED" or "JOURNAL_INCOMPLETE" =>
+                T("The recovery record could not be verified.", "No se pudo verificar el registro de recuperación."),
+            _ => T("A recovery record remains. Cleanup is unconfirmed.",
+                "Queda un registro de recuperación. La limpieza no está confirmada.")
+        };
+        Detail("warning", T("What we found", "Resultado"), message, true);
+        Detail("shield", T("Reference for support", "Referencia de soporte"), "CHECK." + inspection);
+        Detail("steps", T("Next step", "Siguiente paso"),
+            T("If a run stopped, share only the reference with support before trying again. Keep the results private and unchanged.",
+              "Si una ejecución se detuvo, comparte solo la referencia con soporte antes de reintentar. Mantén los resultados privados y sin cambios."));
+        Actions.Children.Add(ActionButton("InspectionBack", T("Back", "Atrás"), () => Go(Page.Welcome)));
+        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, true));
+    }
+
     private void Failure()
     {
         bool timeout = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_TIMED_OUT ", System.StringComparison.Ordinal);
@@ -93,7 +131,7 @@ public partial class MainWindow
             "Folder" => (T("Choose another folder", "Elige otra carpeta"),
                 T("Select a writable, private folder on a fixed local drive. Review and approve the updated plan before starting.",
                     "Selecciona una carpeta privada con permiso de escritura en una unidad local fija. Revisa y aprueba el plan antes de iniciar.")),
-            "Cleanup" => (T("Cleanup needs attention", "La limpieza requiere atención"),
+            _ when failure == "Cleanup" || failure.StartsWith("Cleanup ", System.StringComparison.Ordinal) => (T("Cleanup needs attention", "La limpieza requiere atención"),
                 T("Temporary files or processes may remain. Keep the folder private and contact IT before starting another assessment.",
                     "Pueden quedar archivos temporales o procesos. Mantén la carpeta en privado y contacta con TI antes de volver a iniciar.")),
             _ => (T("The session stopped", "La sesión se detuvo"),
@@ -104,6 +142,8 @@ public partial class MainWindow
         Detail("warning", T("What to do next", "Siguiente paso"), reason, true);
         if (failure.StartsWith("Assessment ", System.StringComparison.Ordinal))
             Detail("shield", T("Reference for support", "Referencia de soporte"), failure[11..]);
+        if (failure.StartsWith("Cleanup ", System.StringComparison.Ordinal))
+            Detail("shield", T("Reference for support", "Referencia de soporte"), failure[8..]);
         if (timeout && engine.Blocker.Length == 0)
             Actions.Children.Add(ActionButton("ReviewLocalOnly", T("Review Local Only", "Revisar Solo local"),
                 () => { failure = ""; localOnly = true; Go(Page.Options); }, true));

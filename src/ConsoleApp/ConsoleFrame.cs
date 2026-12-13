@@ -118,6 +118,7 @@ public partial class MainWindow
         };
         string stage = page switch
         {
+            Page.Inspection => T("Previous run", "Ejecución anterior"),
             Page.Setup => T("Setup", "Preparación"),
             Page.Failure => T("Stopped", "Detenida"),
             Page.ShuttingDown => T("Closing", "Cerrando"),
@@ -183,6 +184,12 @@ public partial class MainWindow
                 Add(T("Report viewer", "Visor de informes"), "Edge WebView2");
                 Add(T("Changes", "Cambios"), T("Only with approval", "Solo con autorización"));
             }
+        }
+        else if (page == Page.Inspection)
+        {
+            Add(T("Folder", "Carpeta"), T("Default results folder", "Carpeta predeterminada"));
+            Add(T("Access", "Acceso"), T("Read only", "Solo lectura"));
+            Add(T("Assessment", "Evaluación"), T("Not started", "Sin iniciar"));
         }
         else if (existing)
         {

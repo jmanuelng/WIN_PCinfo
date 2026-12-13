@@ -228,4 +228,35 @@ Assert-Equal 'Cancelled' $preCancelledResult.state `
 Assert-Equal $true $preCancelledResult.cleanup.workerTreeAbsent `
     'launch-time cancellation proves both the root process and Job process list absent'
 
+# A query-only identity pin must prove the exact root exited, independently
+# of Job membership. Use a blocked, inert child and release it through EOF.
+$childInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+$childInfo.UseShellExecute = $false
+$childInfo.CreateNoWindow = $true
+$childInfo.RedirectStandardInput = $true
+foreach ($arg in @('-NoProfile','-NonInteractive','-Command','[Console]::ReadLine() | Out-Null')) {
+    $childInfo.ArgumentList.Add($arg)
+}
+$child = [Diagnostics.Process]::Start($childInfo)
+$pin = $null
+try {
+    $pin = [WinPCInfo.PrivilegedCollectionPlan.PipePeer]::HoldProcessIdentity($child.Id)
+    $wait = @{ WorkerRoot=$child; WorkerIdentityHandle=$pin; MaximumMilliseconds=0 }
+    Assert-Equal $false (Wait-PrivilegedCollectionOwnedTreeAbsent @wait) 'live pinned process blocks cleanup'
+    $child.StandardInput.Close()
+    if (-not $child.WaitForExit(10000)) { throw 'Controlled process did not exit.' }
+    Assert-Equal $true (Wait-PrivilegedCollectionOwnedTreeAbsent @wait) 'query-only pin proves exact exit'
+    Assert-Equal $false ([WinPCInfo.PrivilegedCollectionPlan.PipePeer]::ConfirmExit($pin,$PID)) 'wrong identity rejected'
+    $job = [pscustomobject]@{}
+    $job | Add-Member ScriptMethod IsEmpty { $false }
+    Assert-Equal $false (Wait-PrivilegedCollectionOwnedTreeAbsent @wait -OwnedJob $job) 'job must also be empty'
+    $pin.Dispose()
+    Assert-Equal $false (Wait-PrivilegedCollectionOwnedTreeAbsent @wait) 'closed pin fails safely'
+}
+finally {
+    if ($null -ne $pin) { $pin.Dispose() }
+    if (-not $child.HasExited) { $child.StandardInput.Close(); $null=$child.WaitForExit(5000) }
+    $child.Dispose()
+}
+
 Write-Output 'PASS: all nine Privileged Collection Plan scenarios enforce plan, peer, deadline, cancellation, identity, and cleanup contracts.'

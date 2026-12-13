@@ -2883,6 +2883,15 @@ function Invoke-DeviceReadinessSlice {
                 $exception=[InvalidOperationException]::new(
                     'The predefined SYSTEM enrollment source cleanup was not verified.'
                 )
+                if ($null -ne $consoleTransport) {
+                    $consoleTransport.Value.State.ConsoleCleanupReason = if (-not $systemResult.cleanup.workerTreeAbsent) {
+                        'SYSTEM.WORKER_UNVERIFIED'
+                    } elseif (-not $systemResult.cleanup.taskAbsent) {
+                        'SYSTEM.TASK_UNVERIFIED'
+                    } elseif (-not $systemResult.cleanup.pipeAbsent) {
+                        'SYSTEM.CHANNEL_UNVERIFIED'
+                    } else { 'SYSTEM.CLEANUP_INCOMPLETE' }
+                }
                 $exception.Data['ReasonCode']='IDENTITY.SYSTEM_CLEANUP_INCOMPLETE';throw $exception
             }
             if([bool]$systemResult.runIntegrityCompromised){
@@ -3816,7 +3825,14 @@ function Invoke-DeviceReadinessSlice {
                 $outcome='CleanupIncomplete';$exitCode=60;$reasonCode='DEVICE_READINESS.CLEANUP_INCOMPLETE'
             }
         }
+        # Preserve the narrow failure for the private UI before terminal
+        # aggregation replaces it with the general cleanup outcome.
+        if (-not $cleanupVerified -and $null -ne $consoleTransport -and
+            -not $consoleTransport.Value.State.ContainsKey('ConsoleCleanupReason')) {
+            $consoleTransport.Value.State.ConsoleCleanupReason = $reasonCode
+        }
         if ($null -ne $runJournal -and $cleanupVerified) {
+            $cleanupStep = 'RUN.RETAIN_RESULT'
             try {
                 if ($packageVerified) {
                     # The verified protected result is retained outside the
@@ -3825,12 +3841,20 @@ function Invoke-DeviceReadinessSlice {
                     [IO.File]::Move($package.packagePath, $retainedPath)
                     $package.packagePath = $retainedPath
                 }
+                $cleanupStep = 'RUN.RECOVERY_CHECK'
                 $cleanup = Invoke-StaleRunRecovery -JournalPath $runJournal.journalPath -CurrentRunCleanup
                 $cleanupVerified = [bool]$cleanup.cleanup.verified
+                if (-not $cleanupVerified -and $null -ne $consoleTransport) {
+                    $consoleTransport.Value.State.ConsoleCleanupReason = [string]$cleanup.reasonCode
+                }
             }
-            catch { $cleanupVerified = $false }
+            catch {
+                $cleanupVerified = $false
+                if ($null -ne $consoleTransport) { $consoleTransport.Value.State.ConsoleCleanupReason = $cleanupStep }
+            }
         }
         elseif ($null -eq $runJournal -and $null -ne $runWorkspace -and $runWorkspace.state -eq 'Created') {
+            if ($null -ne $consoleTransport) { $consoleTransport.Value.State.ConsoleCleanupReason = 'RUN.JOURNAL_CREATION' }
             # Journal creation failed. Preserve the unregistered boundary;
             # guessing ownership here would defeat interruption recovery.
             $cleanupVerified = $false
