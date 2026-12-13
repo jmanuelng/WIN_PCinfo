@@ -194,6 +194,36 @@ function Test-ConsoleReportBinding {
     } catch { return $false }
 }
 
+function Get-ConsoleInventoryStatus {
+    # Return only fixed classifications and counts. Never send observation
+    # values, names, identifiers or diagnostic text across the UI channel.
+    param([Parameter(Mandatory)] $Record)
+    $groups = foreach ($prefix in 'software','resource','network','certificate') {
+        $scopes = @($Record.coverage | Where-Object { $_.scopeId -like "scope:$prefix.*" })
+        $complete = @($scopes | Where-Object { $_.state -eq 'Complete' }).Count
+        if ($prefix -eq 'software') { $apps = $scopes }
+        if ($scopes.Count) { "$complete/$($scopes.Count)" } else { '-' }
+    }
+    if (!$apps.Count) { return '' }
+    $missing = @($apps | Where-Object {
+        $_.state -ne 'Complete' -and $_.PSObject.Properties['reasonCode'] -and
+        $_.reasonCode -in @('SOFTWARE.ASSESSMENT_USER_CONTEXT_UNAVAILABLE','SOFTWARE.ASSESSMENT_USER_CONTEXT_MISMATCH')
+    })
+    $identity = @($Record.coverage | Where-Object { $_.scopeId -eq 'scope:identity.assessment-user-context' })
+    $reason = if ($missing.Count -eq $apps.Count) {
+        if ($identity.Count -eq 1 -and $identity[0].PSObject.Properties['reasonCode'] -and
+            $identity[0].reasonCode -eq 'COLLECTION.IDENTITY_PROCESS_CONTEXT_PROHIBITED') { 'Elevated' }
+        elseif ($identity.Count -eq 1 -and $identity[0].state -eq 'TimedOut') { 'Timeout' }
+        elseif ($identity.Count -eq 1 -and $identity[0].state -eq 'Denied') { 'Denied' }
+        else { 'Context' }
+    } elseif (@($apps | Where-Object { $_.state -ne 'Complete' }).Count) { 'Partial' }
+    else { 'Complete' }
+    $registrations = @($Record.observations | Where-Object {
+        $_.fieldId -like 'field:software.*' -and $_.subjectId -like 'subject:software:*'
+    } | ForEach-Object { $_.subjectId } | Sort-Object -Unique).Count
+    "Inventory $reason $registrations " + ($groups -join ' ')
+}
+
 function Get-ConsoleReportStyle {
     @'
 <style>

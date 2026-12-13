@@ -29,7 +29,7 @@
     "executableFileName": "pwsh.exe",
     "signerCommonName": "Microsoft Corporation",
     "payloadKind": "CompressedInlineReleaseSource",
-    "payloadSha256": "5227f42c339dee7497451ae34e796e567fc756a57de121d1587fe8e89f04185b"
+    "payloadSha256": "88c72bec4b84a5f7cef747da5e7bfbf7c491c1270f7b79fcd288b06556908354"
   },
   "deadlines": {
     "connectMaximumMilliseconds": 10000,

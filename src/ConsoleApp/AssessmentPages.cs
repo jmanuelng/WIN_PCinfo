@@ -1,5 +1,4 @@
 using System;
-using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -39,6 +38,10 @@ public partial class MainWindow
                 "Prueba el proceso con un equipo ficticio. Puedes crear y volver a abrir un informe de ejemplo cifrado.")
             : T("See what’s on this PC and create a private report for your IT team. Review the plan before anything starts.",
                 "Conoce este equipo y crea un informe privado para TI. Revisa el plan antes de iniciar."));
+        if (elevatedLaunch)
+            Detail("warning", T("Administrator mode limits this assessment", "El modo administrador limita la evaluación"),
+                T("For a full inventory, close this window and double-click WIN-PCInfo.exe normally. Approve the Windows prompt during the assessment. You can still check a previous run here.",
+                  "Para obtener el inventario completo, cierra esta ventana y abre WIN-PCInfo.exe con doble clic. Acepta el permiso durante la evaluación. Aquí puedes revisar la ejecución anterior."), true);
         var inventory = new StackPanel();
         foreach (var (icon, label) in new[]
         {
@@ -49,7 +52,10 @@ public partial class MainWindow
             ("wifi", T("Network & certificates", "Red y certificados"))
         })
         {
-            var included = Label(T("Included", "Incluido"), 13, Accent);
+            bool skipped = elevatedLaunch && icon is "apps" or "wifi";
+            bool limited = elevatedLaunch && icon == "user";
+            var included = Label(skipped ? T("Skipped", "Omitido") : limited ? T("Limited", "Limitado")
+                : T("Included", "Incluido"), 13, skipped || limited ? Amber : Accent);
             DockPanel.SetDock(included, Dock.Right);
             inventory.Children.Add(new Border
             {
@@ -59,7 +65,10 @@ public partial class MainWindow
             });
         }
         PageContent.Children.Add(Frame(inventory));
-        Actions.Children.Add(ActionButton("GetStarted", T("Get started", "Comenzar"), () => Go(Page.Options), true, "arrow"));
+        if (elevatedLaunch)
+            Actions.Children.Add(ActionButton("CloseElevated", T("Close", "Cerrar"), Close, true));
+        Actions.Children.Add(ActionButton("GetStarted", elevatedLaunch ? T("Review limited run", "Revisar opciones limitadas")
+            : T("Get started", "Comenzar"), () => Go(Page.Options), !elevatedLaunch, "arrow"));
         Actions.Children.Add(ActionButton("OpenExisting", T("Open saved report", "Abrir informe guardado"), OpenExisting, symbol: "folder"));
         if (!engine.IsDemo) AddPreviousRunCheck();
     }
@@ -77,6 +86,8 @@ public partial class MainWindow
     private void Options()
     {
         TitleAndLead(T("Choose your options", "Elegir opciones"),
+            elevatedLaunch ? T("Limited assessment. Applications, resources, local network and certificates will be skipped.",
+                "Evaluación limitada. Se omitirán aplicaciones, recursos, red local y certificados.") :
             T("All local categories are included. You’ll review the plan next.",
                 "Se incluyen todas las categorías locales. A continuación revisarás el plan."));
         var network = Identify(new CheckBox
@@ -138,6 +149,8 @@ public partial class MainWindow
         TitleAndLead(T("Review before starting", "Revisar antes de iniciar"),
             T("Check your plan before approval.", "Revisa el plan antes de aprobarlo."));
         Detail("steps", engine.IsDemo ? T("Fictional data", "Datos ficticios") : T("Read-only checks", "Comprobaciones de solo lectura"),
+            elevatedLaunch ? T("Device, Windows and available administrator checks. No passwords or document contents.",
+                "Equipo, Windows y comprobaciones de administrador disponibles. Sin contraseñas ni contenido de documentos.") :
             T("Device, accounts, policies, security, apps, shared resources, network and certificate details. No passwords or document contents.",
                 "Equipo, cuentas, directivas, seguridad, aplicaciones, recursos compartidos, red y certificados. Sin contraseñas ni contenido de documentos."));
         Detail("wifi", Connection, localOnly
@@ -147,9 +160,7 @@ public partial class MainWindow
               T("Standard user DNS, TCP, TLS and HTTPS HEAD checks on port 443 for enrollment, registration and sign-in.",
                 "Pruebas de DNS, TCP, TLS y HTTPS HEAD por el puerto 443 como usuario estándar para inscripción, registro e inicio de sesión.") +
               "\nenterpriseenrollment-s.manage.microsoft.com\nenterpriseregistration.windows.net\nlogin.microsoftonline.com");
-        using var identity = WindowsIdentity.GetCurrent();
-        bool elevated = !engine.IsDemo && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-        if (elevated)
+        if (elevatedLaunch)
         {
             Detail("warning", T("Already running as administrator", "La aplicación ya se ejecuta como administrador"),
                 T("Windows won’t prompt again. App, resource, network and certificate inventories will be unavailable. For full user checks, start in a standard Windows session.",
@@ -167,7 +178,8 @@ public partial class MainWindow
         Detail("lock", T("Encrypted for your Windows account", "Cifrado para tu cuenta de Windows"), ReportLocale + " · HTML + JSON\n" + folder);
         Actions.Children.Add(ActionButton("Back", T("Back", "Atrás"), () => Go(Page.Options)));
         Actions.Children.Add(ActionButton("Decline", T("Decline", "Rechazar"), () => Go(Page.Declined)));
-        Actions.Children.Add(ActionButton("Approve", T("Approve & start", "Aprobar e iniciar"), Approve, true));
+        Actions.Children.Add(ActionButton("Approve", elevatedLaunch ? T("Start limited run…", "Iniciar evaluación limitada…")
+            : T("Approve & start", "Aprobar e iniciar"), Approve, true));
     }
 
     private string PhaseLabel(string key) => key switch

@@ -201,6 +201,7 @@ public partial class MainWindow
             Add(T("Connection", "Conexión"), Connection);
             Add(T("Access", "Acceso"), engine.IsDemo
                 ? demoDenied ? T("Declined · simulated", "Rechazado · simulado") : T("Granted · simulated", "Permitido · simulado")
+                : elevatedLaunch ? T("Administrator · limited", "Administrador · limitado")
                 : T("Optional elevation", "Elevación opcional"));
             Add(T("Report language", "Idioma del informe"), ReportLocale);
             Add(T("Can open results", "Acceso a resultados"), T("Only you", "Solo tú"));

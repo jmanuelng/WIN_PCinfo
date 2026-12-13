@@ -321,6 +321,7 @@ function Open-ConsoleResult {
             if (-not $valid.accepted -or -not (Test-ConsoleReportBinding -Record $record -ReportBytes $htmlBytes)) {
                 throw 'Report does not match the assessment record.'
             }
+            $inventoryStatus = Get-ConsoleInventoryStatus $record
             $digest = Get-ProtectedPackageSha256 $htmlBytes
         }
         finally {
@@ -346,7 +347,7 @@ function Open-ConsoleResult {
         }
     }
     finally { $hold.Dispose() }
-    Write-ConsoleEvent Closed
+    Write-ConsoleEvent Closed $inventoryStatus
 }
 
 function Confirm-ConsolePlan($Summary, [string]$Destination) {
@@ -497,7 +498,8 @@ function Invoke-ConsoleRun {
     }
     $path = Assert-LocalItem $transport.State.PackagePath
     if ([IO.Path]::GetDirectoryName($path) -cne $destination) { throw 'Unexpected result folder.' }
-    Write-ConsoleEvent Completed -File $path -Percent 100 -Gaps ($terminal.outcome -eq 'CompletedWithGaps')
+    $inventoryStatus = if ($transport.State.ContainsKey('ConsoleInventory')) { $transport.State.ConsoleInventory } else { '' }
+    Write-ConsoleEvent Completed $inventoryStatus -File $path -Percent 100 -Gaps ($terminal.outcome -eq 'CompletedWithGaps')
 }
 
 try {

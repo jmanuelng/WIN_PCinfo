@@ -28,7 +28,8 @@ public partial class MainWindow : Window
     private readonly Border session = new();
     private readonly List<string> phases = new();
     private Page page;
-    private string inspection = "", recoveryBinding = "";
+    private string inspection = "", recoveryBinding = "", inventoryStatus = "";
+    private readonly bool elevatedLaunch;
     private bool spanish = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "es";
     private bool reportSpanish;
     private bool localOnly;
@@ -47,6 +48,9 @@ public partial class MainWindow : Window
     public MainWindow(ConsoleEngine engine)
     {
         this.engine = engine;
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        elevatedLaunch = !engine.IsDemo && new System.Security.Principal.WindowsPrincipal(identity)
+            .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
         folder = engine.DefaultFolder;
         reportSpanish = spanish;
         InitializeComponent();
@@ -146,7 +150,7 @@ public partial class MainWindow : Window
 
     private void Restart()
     {
-        failure = package = "";
+        failure = package = inventoryStatus = "";
         gaps = partialResult = viewed = existing = false;
         localOnly = demoDenied = false;
         reportSpanish = spanish;
@@ -157,6 +161,11 @@ public partial class MainWindow : Window
     private void Approve()
     {
         if (page != Page.Review || engine.Blocker.Length != 0) return;
+        if (elevatedLaunch && MessageBox.Show(this,
+            T("This run will skip applications, resources, local network and certificates. For those inventories, choose No, close the app and double-click WIN-PCInfo.exe normally. Approve Windows permission later. Start the limited run anyway?",
+              "Esta ejecución omitirá aplicaciones, recursos, red local y certificados. Para recopilarlos, elige No, cierra la aplicación y abre WIN-PCInfo.exe con doble clic. Acepta el permiso de Windows después. ¿Iniciar la evaluación limitada?"),
+            T("Limited assessment", "Evaluación limitada"), MessageBoxButton.YesNo,
+            MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         phase = "Preparing";
         percent = -1;
         phases.Clear();
@@ -270,6 +279,7 @@ public partial class MainWindow : Window
                 Go(Page.Inspection);
                 break;
             case "Completed":
+                inventoryStatus = update.Message;
                 package = update.Package;
                 gaps = update.Gaps;
                 Go(Page.Results);
@@ -281,6 +291,7 @@ public partial class MainWindow : Window
                 break;
             case "Opened": Go(Page.Viewing); break;
             case "Closed":
+                inventoryStatus = update.Message;
                 viewed = true;
                 Go(Page.Results);
                 break;

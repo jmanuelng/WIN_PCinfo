@@ -329,6 +329,46 @@ namespace WinPCInfo.IdentityEnrollment
         [DllImport("advapi32.dll")]
         private static extern uint LsaNtStatusToWinError(uint status);
 
+        // The standard-user worker can read only its own logon. Its token
+        // selects the lookup, never the identity reported as observed.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_STATISTICS
+        {
+            public LUID TokenId, AuthenticationId;
+            public long ExpirationTime;
+            public uint TokenType, ImpersonationLevel, DynamicCharged, DynamicAvailable;
+            public uint GroupCount, PrivilegeCount;
+            public LUID ModifiedId;
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(
+            Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token, int infoClass,
+            out TOKEN_STATISTICS stats, int length, out int returned);
+
+        private static bool TryGetCallerLogon(
+            out LUID id, out string sid, out int session, out int error)
+        {
+            id = default; sid = null; session = -1; error = 0;
+            using (var caller = WindowsIdentity.GetCurrent(TokenAccessLevels.Query))
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                int size = Marshal.SizeOf<TOKEN_STATISTICS>();
+                const int TokenStatistics = 10;
+                if (!GetTokenInformation(caller.AccessToken, TokenStatistics,
+                        out TOKEN_STATISTICS stats, size, out int returned))
+                {
+                    error = Marshal.GetLastWin32Error();
+                    return false;
+                }
+                if (returned != size || caller.User == null) { error = 13; return false; }
+                id = stats.AuthenticationId;
+                sid = caller.User.Value;
+                session = process.SessionId;
+                return true;
+            }
+        }
+
         private static string QuerySessionString(int sessionId, int infoClass, out int error)
         {
             error = 0;
@@ -350,23 +390,37 @@ namespace WinPCInfo.IdentityEnrollment
         }
 
         private static bool TryGetLocalSessionSid(
-            int sessionId, string user, string domain, out string sid, out int error)
+            int sessionId, string user, string domain, bool currentOnly, out string sid, out int error)
         {
             sid = null; error = 0;
-            uint status = LsaEnumerateLogonSessions(out ulong count, out IntPtr list);
-            if (status != 0)
+            IntPtr list = IntPtr.Zero;
+            ulong count = 1;
+            LUID ownId = default;
+            string ownSid = null;
+            if (currentOnly)
             {
-                error = (int)LsaNtStatusToWinError(status);
-                return false;
+                if (!TryGetCallerLogon(out ownId, out ownSid, out int ownSession, out error)) return false;
+                if (ownSession != sessionId) { error = 1168; return false; }
+            }
+            else
+            {
+                // The separate elevated policy check must resolve the active
+                // session independently of the administrator who answered UAC.
+                uint enumeration = LsaEnumerateLogonSessions(out count, out list);
+                if (enumeration != 0)
+                {
+                    error = (int)LsaNtStatusToWinError(enumeration);
+                    return false;
+                }
             }
             var matchingSids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 for (ulong index = 0; index < count; index++)
                 {
-                    var luid = Marshal.PtrToStructure<LUID>(IntPtr.Add(list, checked((int)index * 8)));
+                    var luid = currentOnly ? ownId : Marshal.PtrToStructure<LUID>(IntPtr.Add(list, checked((int)index * 8)));
                     IntPtr data = IntPtr.Zero;
-                    status = LsaGetLogonSessionData(ref luid, out data);
+                    uint status = LsaGetLogonSessionData(ref luid, out data);
                     if (status != 0)
                     {
                         error = (int)LsaNtStatusToWinError(status);
@@ -377,6 +431,10 @@ namespace WinPCInfo.IdentityEnrollment
                         if (data == IntPtr.Zero) continue;
                         var item = Marshal.PtrToStructure<SECURITY_LOGON_SESSION_DATA>(data);
                         if (item.Session != (uint)sessionId || item.Sid == IntPtr.Zero) continue;
+                        if (currentOnly && (item.LogonId.LowPart != ownId.LowPart ||
+                            item.LogonId.HighPart != ownId.HighPart ||
+                            !String.Equals(new SecurityIdentifier(item.Sid).Value, ownSid,
+                                StringComparison.OrdinalIgnoreCase))) { error = 1168; return false; }
                         if (!String.Equals(ReadLsaString(item.UserName), user,
                                 StringComparison.OrdinalIgnoreCase) ||
                             !String.Equals(ReadLsaString(item.LogonDomain), domain,
@@ -465,7 +523,7 @@ namespace WinPCInfo.IdentityEnrollment
                         if (CanVerifyUserContext(activeSessionCount, activeUsers.Count, result.UserError))
                         {
                             if (TryGetLocalSessionSid(activeUsers[0].Item1, activeUsers[0].Item3,
-                                    activeUsers[0].Item4, out string sid, out int sidError))
+                                    activeUsers[0].Item4, mode != "UserContext", out string sid, out int sidError))
                             {
                                 result.UserContextAvailable = true;
                                 result.UserSessionId = activeUsers[0].Item1;

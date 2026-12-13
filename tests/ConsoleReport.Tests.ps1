@@ -182,6 +182,26 @@ Assert-Equal $false $missing.Contains('Software registrations · 0') 'no zero co
 Assert-Equal $true $missing.Contains('standard Windows session') 'explain the missing user context'
 Assert-Equal $true $missing.Contains('Certificate inventory unavailable') 'missing certificates are unknown'
 Assert-Equal $false $panel.Contains('Application inventory unavailable') 'partial inventories keep their registrations'
+$summaryRecord = [pscustomobject]@{
+    coverage = @(
+        [pscustomobject]@{scopeId='scope:identity.assessment-user-context';state='Unavailable';reasonCode='COLLECTION.IDENTITY_PROCESS_CONTEXT_PROHIBITED'}
+        [pscustomobject]@{scopeId='scope:software.registry.machine';state='Unavailable';reasonCode='SOFTWARE.ASSESSMENT_USER_CONTEXT_UNAVAILABLE'}
+        [pscustomobject]@{scopeId='scope:network.adapter';state='Unavailable'}
+        [pscustomobject]@{scopeId='scope:connectivity.service';state='NotAttempted'}
+    )
+    observations = @()
+}
+Assert-Equal 'Inventory Elevated 0 0/1 - 0/1 -' (Get-ConsoleInventoryStatus $summaryRecord) 'elevated inventory gap excludes service checks'
+$summaryRecord.coverage[0].reasonCode='COLLECTION.IDENTITY_SOURCE_DENIED'
+$summaryRecord.coverage[0].state='Denied'
+Assert-Equal 'Inventory Denied 0 0/1 - 0/1 -' (Get-ConsoleInventoryStatus $summaryRecord) 'user check denial is distinct from elevated startup'
+$summaryRecord.coverage[1].state='Complete'
+$summaryRecord.observations=@(
+    [pscustomobject]@{subjectId='subject:software:1';fieldId='field:software.registry.name';value='Private example'}
+    [pscustomobject]@{subjectId='subject:software:1';fieldId='field:software.registry.version';value='1.0'}
+    [pscustomobject]@{subjectId='subject:device:primary';fieldId='field:software.registry.version';valueState='ObservedAbsent'}
+)
+Assert-Equal 'Inventory Complete 1 1/1 - 0/1 -' (Get-ConsoleInventoryStatus $summaryRecord) 'one registration, no identifiers or absence rows'
 $missingEs = New-ConsoleReportHtml -Record $catalog -TechnicalHtml '<body></body>' -Language es
 Assert-Equal $true $missingEs.Contains('Inventario de aplicaciones no disponible') 'explain missing inventory in Spanish'
 

@@ -157,6 +157,10 @@ try {
         return
     }
     Wait-ConsoleState { $events[-1].Kind -eq 'Completed' }
+    $inventory=$events[-1].Message
+    if ($inventory -notmatch '^Inventory (Complete|Partial|Denied|Context|Timeout) [0-9]+( [0-9]+/[0-9]+){4}$') {
+        throw 'Expected four inventory coverage totals on completion.'
+    }
     Save-ConsoleScreen 'Result'
     $package=$events[-1].Package
     $before=(Get-FileHash -LiteralPath $package).Hash
@@ -215,6 +219,7 @@ try {
         }
         Click-ConsoleButton CloseReport
         Wait-ConsoleState { $events[-1].Kind -eq 'Closed' }
+        if ($events[-1].Message -cne $inventory) { throw 'Reopened inventory summary changed.' }
         Assert-NoTemp
         if ((Get-FileHash -LiteralPath $package).Hash -ne $before) { throw 'Package changed.' }
     }

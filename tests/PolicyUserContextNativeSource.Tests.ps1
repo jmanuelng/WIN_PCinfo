@@ -14,6 +14,82 @@ if($source -match 'NetGetJoinInformation|NetGetAadJoinInformation|NTAccount|Look
 . ([scriptblock]::Create($source))
 Initialize-IdentityEnrollmentNativeSource
 
+& {
+. (Join-Path $repositoryRoot 'src/IdentityEnrollment.ps1')
+# The standard collector may query its own logon. A different session
+# returns access denied. No Windows accounts or device sources are queried.
+$nativeText = ${function:Initialize-IdentityEnrollmentNativeSource}.ToString()
+$begin = $nativeText.IndexOf('using System;')
+$cs = $nativeText.Substring($begin,$nativeText.LastIndexOf("'@")-$begin).Replace('namespace WinPCInfo.IdentityEnrollment','namespace WinPCInfo.TestSession')
+$from = $cs.IndexOf('        [DllImport("netapi32.dll"')
+$to = $cs.IndexOf('        private static string QuerySessionString')
+if ($from -lt 0 -or $to -lt $from) { throw 'Native test boundaries changed.' }
+$fixture = @'
+        public static int Active = 1, ForeignReads = 0;
+        public static bool DenyOwn, OtherUser, OtherSession, OtherSid;
+        private static int NetGetJoinInformation(string s,out IntPtr p,out int j) {p=IntPtr.Zero;j=2;return 0;}
+        private static int NetApiBufferFree(IntPtr p) {throw new Exception();}
+        private static int NetGetAadJoinInformation(string t,out IntPtr p) {p=IntPtr.Zero;return 1;}
+        private static void NetFreeAadJoinInformation(IntPtr p) {throw new Exception();}
+        private static bool WTSEnumerateSessions(IntPtr s,int r,int v,out IntPtr p,out int n) {
+            n=Active;
+            int size=Marshal.SizeOf<WTS_SESSION_INFO>();
+            p=Marshal.AllocHGlobal(size*n);
+            for(int i=0;i<n;i++) Marshal.StructureToPtr(new WTS_SESSION_INFO{SessionID=2+i,State=0},p+i*size,false);
+            return true;
+        }
+        private static bool WTSQuerySessionInformation(IntPtr s,int id,int c,out IntPtr p,out int n) {
+            p=Marshal.StringToHGlobalUni(c==5?"Operator":"Test"); n=0; return true;
+        }
+        private static void WTSFreeMemory(IntPtr p) {Marshal.FreeHGlobal(p);}
+        private static uint LsaEnumerateLogonSessions(out ulong count,out IntPtr list) {
+            count=2;list=Marshal.AllocHGlobal(16);
+            Marshal.WriteInt64(list,0,99L);Marshal.WriteInt64(list,8,42L);return 0;
+        }
+        private static uint LsaNtStatusToWinError(uint status) {return 5;}
+        private static uint LsaGetLogonSessionData(ref LUID id,out IntPtr data) {
+            data=IntPtr.Zero;
+            if(id.LowPart!=42) {ForeignReads++;return 5;}
+            if(DenyOwn)return 5;
+            var sid=new SecurityIdentifier(OtherSid?"S-1-5-21-100-200-300-1002":"S-1-5-21-100-200-300-1001");
+            byte[] bytes=new byte[sid.BinaryLength];sid.GetBinaryForm(bytes,0);
+            int size=Marshal.SizeOf<SECURITY_LOGON_SESSION_DATA>();
+            data=Marshal.AllocHGlobal(size+128);
+            var item=new SECURITY_LOGON_SESSION_DATA{Size=(uint)size,LogonId=id,Session=OtherSession?3u:2u,Sid=data+size,LogonType=2};
+            Marshal.Copy(bytes,0,item.Sid,bytes.Length);
+            item.UserName=PutString(data+size+64,OtherUser?"Other":"Operator");
+            item.LogonDomain=PutString(data+size+96,"Test");
+            Marshal.StructureToPtr(item,data,false);return 0;
+        }
+        private static LSA_UNICODE_STRING PutString(IntPtr buffer,string value) {
+            var bytes=System.Text.Encoding.Unicode.GetBytes(value);
+            Marshal.Copy(bytes,0,buffer,bytes.Length);
+            return new LSA_UNICODE_STRING{Length=(ushort)bytes.Length,Buffer=buffer};
+        }
+        private static uint LsaFreeReturnBuffer(IntPtr p){Marshal.FreeHGlobal(p);return 0;}
+        private static bool TryGetCallerLogon(out LUID id,out string sid,out int session,out int error) {
+            id=new LUID{LowPart=42};sid="S-1-5-21-100-200-300-1001";session=2;error=0;return true;
+        }
+'@
+Add-Type -TypeDefinition ($cs.Remove($from,$to-$from).Insert($from,$fixture))
+$type=[WinPCInfo.TestSession.NativeSources]
+foreach ($mode in 'RegistrationUser','WorkSchool') {
+    $verified=$type::Read($mode)
+    "Controlled $mode verified=$($verified.UserContextAvailable) error=$($verified.UserError) unrelatedReads=$($type::ForeignReads)"
+    Assert-Equal $true $verified.UserContextAvailable 'own verified interactive logon remains available'
+    Assert-Equal 0 $type::ForeignReads 'unrelated logons are never queried for a standard-user check'
+    foreach ($fault in 'DenyOwn','OtherUser','OtherSession','OtherSid') {
+        $type::$fault=$true
+        Assert-Equal $false ($type::Read($mode)).UserContextAvailable "reject $fault"
+        $type::$fault=$false
+    }
+    $type::Active=2
+    Assert-Equal $false ($type::Read($mode)).UserContextAvailable 'multiple active sessions stay ambiguous'
+    $type::Active=1
+}
+Assert-Equal $false ($type::Read('UserContext')).UserContextAvailable 'an administrator cannot stand in for another active user'
+}
+
 # Check the exact nested payload after the same source minimization performed
 # at launch. No worker is launched and no Windows data source is invoked.
 $worker=Get-PrivilegedCollectionWorkerSource

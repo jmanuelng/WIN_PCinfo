@@ -60,11 +60,41 @@ public partial class MainWindow
             Detail(gaps ? "warning" : "check", gaps ? T("Completed with gaps", "Completado con áreas pendientes")
                 : T("Completed", "Completado"), coverage, gaps);
         }
+        if (!partialResult && failure == "") ShowInventoryStatus();
         Detail("lock", T("Package location", "Ubicación del paquete"), package);
         if (failure is not ("Open" or "Viewer"))
             Actions.Children.Add(ActionButton("OpenReport", viewed ? T("Reopen report", "Volver a abrir")
                 : T("Open report", "Abrir informe"), OpenReport, true, "report"));
         Actions.Children.Add(ActionButton("Restart", T("Start again", "Empezar de nuevo"), Restart));
+    }
+
+    private void ShowInventoryStatus()
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(inventoryStatus,
+            @"\AInventory (Elevated|Timeout|Denied|Context|Partial|Complete) [0-9]{1,5}(?: (?:[0-9]{1,4}/[0-9]{1,4}|-)){4}\z")) return;
+        var fields = inventoryStatus.Split(' ');
+        var reason = fields[1];
+        string explanation = reason switch
+        {
+            "Elevated" => T("This run started with elevated access. Close the app and double-click WIN-PCInfo.exe normally. Approve the Windows prompt during the assessment.",
+                "Esta ejecución comenzó con privilegios elevados. Cierra la aplicación y abre WIN-PCInfo.exe con doble clic. Acepta el permiso durante la evaluación."),
+            "Timeout" => T("User verification timed out before the inventory could run.",
+                "La verificación de usuario agotó el tiempo antes del inventario."),
+            "Denied" => T("Windows denied a user verification check. See Identity & access for the recorded reason.",
+                "Windows denegó una comprobación del usuario. Consulta Identidad y acceso para ver el motivo."),
+            "Context" => T("The interactive Windows user could not be verified. See Identity & access before retrying.",
+                "No se pudo verificar al usuario interactivo. Consulta Identidad y acceso antes de reintentar."),
+            "Partial" when fields[2] == "0" => T("The application checks were incomplete. An empty list is inconclusive.",
+                "Las comprobaciones de aplicaciones quedaron incompletas. Una lista vacía no es concluyente."),
+            _ => T($"Software registrations observed · {fields[2]}", $"Registros de software observados · {fields[2]}")
+        };
+        string counts = T($"Apps {fields[3]} · Resources {fields[4]} · Network {fields[5]} · Certificates {fields[6]}",
+            $"Aplicaciones {fields[3]} · Recursos {fields[4]} · Red {fields[5]} · Certificados {fields[6]}");
+        bool unavailable = reason is "Elevated" or "Context" or "Timeout" or "Denied";
+        Detail(unavailable ? "warning" : "apps", unavailable
+            ? T("User inventory unavailable", "Inventario de usuario no disponible")
+            : T("Local inventory", "Inventario local"),
+            explanation + "\n" + T("Checks complete", "Comprobaciones completas") + " · " + counts, unavailable);
     }
 
     private void ShowInspection()

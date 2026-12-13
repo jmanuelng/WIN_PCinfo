@@ -3773,6 +3773,9 @@ function Invoke-DeviceReadinessSlice {
                                 -Manifest $opened.manifest -RecordBytes $recordBytes `
                                 -ReportBytes $reportBytes -ExpectedCompleteness $packageCompleteness
                             $reportVerified = $reportVerified -and $packageManifestConsistent
+                            if ($reportVerified -and $null -ne $consoleTransport -and $ConsoleReportLanguage) {
+                                $consoleTransport.Value.State.ConsoleInventory = Get-ConsoleInventoryStatus $record
+                            }
                         }
                     }
                     if (-not $packageVerified) {
