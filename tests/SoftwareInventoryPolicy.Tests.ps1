@@ -29,10 +29,8 @@ Assert-Equal 'OfflineOnly' $policy.collector.networkBehavior `
 Assert-Equal 1 $policy.collector.maximumAttempts 'collection has one bounded attempt'
 Assert-Equal 300000 $policy.collector.deadlineMilliseconds `
     'the combined structured source attempt has a finite deadline'
-Assert-Equal 64 $policy.collector.maximumEntriesPerScope `
-    'every source scope has a finite evidence ceiling'
-Assert-Equal 128 $policy.collector.maximumTotalEntries `
-    'the aggregate ceiling keeps every admitted payload composable into Contract Set 1.7'
+Assert-Equal 12582912 $policy.collector.projectedMaximumBytes `
+    'registration coverage shares a byte budget across sources'
 Assert-Equal 3 @($policy.sourceCatalog).Count `
     'only source identities actually bound to release scopes are declared'
 Assert-Equal 8 @($policy.scopes).Count `

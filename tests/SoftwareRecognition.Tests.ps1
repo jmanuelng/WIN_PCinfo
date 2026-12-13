@@ -282,6 +282,45 @@ $boundedFailure = Invoke-SoftwareRecognitionSafely -Entries @(
 Assert-Equal 'NotEvaluated' $boundedFailure.state `
     'recognition output above the frozen UTF-8 ceiling is confined to NotEvaluated'
 
+# The first and final batches fit. Only the middle batch exceeds the
+# operation's annotation byte budget. Deliberately reverse the record's
+# subjects and include an unrelated application to exercise index alignment.
+$bulkRecord = [pscustomobject]@{
+    run = [pscustomobject]@{runId='synthetic'}
+    requiredFeatures = @()
+    subjects = @(
+        [pscustomobject]@{kind='Application';subjectId='subject:driver:0'}
+        foreach ($id in 256..0) { [pscustomobject]@{kind='Application';subjectId="subject:software:$id"} }
+    )
+}
+$bulkEntries = @($nearPackage) * 128 + @($inventory) * 129
+$bulkCatalog = [pscustomobject]@{logicalLoadValid=$true;catalog=$oversizedCatalog;digest=('9'*64)}
+$bulk = Add-SoftwareRecognitionAnnotations -Record $bulkRecord -Entries $bulkEntries -CatalogResult $bulkCatalog
+Assert-Equal 257 @($bulk.softwareRecognition).Count 'all inventory entries remain annotated across multiple operations'
+foreach ($id in 0..256) {
+    $annotation = $bulk.softwareRecognition[$id]
+    Assert-Equal "subject:software:$id" $annotation.subjectId 'annotations use global inventory positions'
+    Assert-Equal "annotation:software-recognition-$($id):synthetic" $annotation.annotationId 'batch boundaries do not restart identifiers'
+    $expected = if ($id -lt 128) { 'Unrecognized' } elseif ($id -lt 256) { 'NotEvaluated' } else { 'RecognizedExact' }
+    Assert-Equal $expected $annotation.outcome 'only the over-budget operation degrades to NotEvaluated'
+}
+$oversizeRefused = $false
+try {
+    $null = Invoke-SoftwareRecognition -Entries (@($nearPackage)*129) -Catalog $catalog -CatalogDigest ('a'*64)
+} catch { $oversizeRefused = $true }
+Assert-Equal $true $oversizeRefused 'one catalog operation still rejects 129 entries'
+
+$misaligned = [pscustomobject]@{
+    run=$bulkRecord.run;requiredFeatures=@()
+    subjects=@([pscustomobject]@{kind='Application';subjectId='subject:software:1'})
+}
+$misalignedRefused=$false
+try {
+    $null=Add-SoftwareRecognitionAnnotations -Record $misaligned -Entries @($inventory) -CatalogResult $bulkCatalog
+} catch { $misalignedRefused=$true }
+Assert-Equal $true $misalignedRefused 'a missing subject index cannot shift recognition to another application'
+
+
 $logicalFailure = Invoke-SoftwareRecognitionSafely -Entries @($inventory, $msiEntry) `
     -Catalog ([pscustomobject]@{ kind = 'malformed-logical-catalog' }) `
     -CatalogDigest ('e' * 64)

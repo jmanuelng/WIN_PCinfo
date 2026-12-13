@@ -21,7 +21,8 @@ function Get-PrivilegedCollectionWorkerSource {
     $blocks=$live.Extent.Text.Substring($start,$end-$start)
     $blocks=$blocks.Replace('[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey([string]$definition.path,$false)','(Get-ControlledSmartScreenKey)')
     $blocks=$blocks.Replace('[WinPCInfoEffectivePolicyNativeSource]::ReadSecurityProviderHealth([uint32]$providerDefinition.providerValue)',"'Good'")
-    $blocks=$blocks.Replace("New-Object -ComObject 'WSCProductList'",'(Get-ControlledSecurityProductList)')
+    $blocks=$blocks.Replace('[WinPCInfoEffectivePolicyNativeSource]::ReadSecurityProducts([uint32]$providerDefinition.providerValue)','(Get-ControlledSecurityProductList)')
+    if ($blocks.Contains('::ReadSecurity') -or $blocks.Contains('New-Object -ComObject')) { throw 'WSC boundary changed. Refuse live fallback.' }
     $baseline=New-EffectivePolicySyntheticPayload -Policy (Get-EffectivePolicyPolicy -ConvertFromJsonCommand (Get-Command ConvertFrom-Json)) -Scenario Workgroup
     $json=($baseline|ConvertTo-Json -Depth 12 -Compress).Replace("'","''")
     $adapted='function Get-LiveEffectivePolicyResult { param($AssessmentUserSid) $result=ConvertFrom-Json -AsHashtable -InputObject '''+$json+''';' + "`n" +
@@ -96,10 +97,7 @@ function Get-ControlledSmartScreenKey {
     `$key
 }
 function Get-ControlledSecurityProductList {
-    `$list=[pscustomobject]@{Count=1}
-    `$list|Add-Member ScriptMethod Initialize {param(`$Kind)}
-    `$list|Add-Member ScriptMethod Item {param(`$Index) [pscustomobject]@{ProductName='Synthetic 保護 proveedor'}}
-    `$list
+    [pscustomobject]@{Count=1;Names=@('Synthetic 保護 proveedor');Incomplete=`$false}
 }
 "@
     $prefix + "`n" + $source

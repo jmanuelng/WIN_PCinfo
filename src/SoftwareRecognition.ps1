@@ -329,6 +329,10 @@ function Invoke-SoftwareRecognition {
         throw 'The Software Recognition Catalog is not logically usable.'
     }
 
+    if ($Entries.Count -gt [int]$Catalog.operation.maximumInputEntries) {
+        throw 'A single Software Recognition operation exceeds its frozen input limit.'
+    }
+
     $annotations = foreach ($entry in $Entries) {
         $matchedRecords = @(
             foreach ($family in @($Catalog.families)) {
@@ -479,40 +483,48 @@ function Add-SoftwareRecognitionAnnotations {
         $_.kind -eq 'Application' -and [string]$_.subjectId -match '^subject:software:[0-9]+$'
     } |
         Sort-Object { [int]([string]$_.subjectId).Substring('subject:software:'.Length) })
-    if ($Entries.Count -ne $applicationSubjects.Count -or $Entries.Count -gt 128) {
+    if ($Entries.Count -ne $applicationSubjects.Count) {
         throw 'Software Recognition requires one authoritative application subject per input entry.'
     }
-    $evaluation = if ([bool]$CatalogResult.logicalLoadValid) {
-        Invoke-SoftwareRecognitionSafely -Entries $Entries -Catalog $CatalogResult.catalog `
-            -CatalogDigest ([string]$CatalogResult.digest)
+    for ($index = 0; $index -lt $Entries.Count; $index++) {
+        if ($applicationSubjects[$index].subjectId -cne "subject:software:$index") {
+            throw 'The authoritative inventory subject sequence is incomplete.'
+        }
     }
-    else {
-        Invoke-SoftwareRecognitionSafely -Entries $Entries `
-            -Catalog ([pscustomobject]@{ kind = 'authenticated-logical-load-failure' }) `
-            -CatalogDigest ([string]$CatalogResult.digest)
-    }
-    if (@($evaluation.annotations).Count -ne $Entries.Count) {
-        throw 'Software Recognition did not account for every authoritative inventory entry.'
-    }
+    $catalog = if ([bool]$CatalogResult.logicalLoadValid) { $CatalogResult.catalog }
+        else { [pscustomobject]@{kind='authenticated-logical-load-failure'} }
+    # Each evaluation has its own release-frozen cardinality and byte budget.
+    # A failed evaluation contributes NotEvaluated only for its own subjects.
+    $batchSize = 128
     $runId = [string]$Record.run.runId
     $annotations = @(
-        for ($index = 0; $index -lt $Entries.Count; $index++) {
-            $source = $evaluation.annotations[$index]
-            [pscustomobject][ordered]@{
-                annotationId = "annotation:software-recognition-$index`:$runId"
-                subjectId = [string]$applicationSubjects[$index].subjectId
-                outcome = [string]$source.outcome
-                familyId = $source.familyId
-                familyLabel = $source.familyLabel
-                roles = @($source.roles)
-                matcherIds = @($source.matcherIds)
-                matcherTypes = @($source.matcherTypes)
-                matchStrengthExplanation = [string]$source.matchStrengthExplanation
-                reasonCode = $source.reasonCode
-                catalogRevision = [int]$source.catalogRevision
-                catalogRelease = [string]$source.catalogRelease
-                catalogDigest = [string]$source.catalogDigest
-                provenance = @($source.provenance)
+        for ($offset = 0; $offset -lt $Entries.Count; $offset += $batchSize) {
+            $length = [Math]::Min($batchSize, $Entries.Count - $offset)
+            $batch = $Entries[$offset..($offset + $length - 1)]
+            $evaluation = Invoke-SoftwareRecognitionSafely -Entries $batch -Catalog $catalog `
+                -CatalogDigest ([string]$CatalogResult.digest)
+            if (@($evaluation.annotations).Count -ne $length) {
+                throw 'Software Recognition did not account for every authoritative inventory entry.'
+            }
+            for ($localIndex = 0; $localIndex -lt $length; $localIndex++) {
+                $index = $offset + $localIndex
+                $source = $evaluation.annotations[$localIndex]
+                [pscustomobject][ordered]@{
+                    annotationId = "annotation:software-recognition-$index`:$runId"
+                    subjectId = [string]$applicationSubjects[$index].subjectId
+                    outcome = [string]$source.outcome
+                    familyId = $source.familyId
+                    familyLabel = $source.familyLabel
+                    roles = @($source.roles)
+                    matcherIds = @($source.matcherIds)
+                    matcherTypes = @($source.matcherTypes)
+                    matchStrengthExplanation = [string]$source.matchStrengthExplanation
+                    reasonCode = $source.reasonCode
+                    catalogRevision = [int]$source.catalogRevision
+                    catalogRelease = [string]$source.catalogRelease
+                    catalogDigest = [string]$source.catalogDigest
+                    provenance = @($source.provenance)
+                }
             }
         }
     )

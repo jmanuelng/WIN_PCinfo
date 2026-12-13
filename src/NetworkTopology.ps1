@@ -26,6 +26,8 @@ function Get-NetworkTopologyPolicy {
     ) -Depth 30 -ErrorAction Stop
     if($policy.kind -ne 'win-pcinfo.network-topology-policy' -or
         $policy.contractVersion -ne '1.0.0' -or
+        [int]$policy.collector.resultMaximumUtf8Bytes -ne 262144 -or
+        [int]$policy.collector.projectedMaximumBytes -ne 8388608 -or
         @($policy.localScopes).Count -ne 9 -or
         @($policy.networkDependentScopes).Count -ne 3 -or
         @($policy.sourceCatalog).Count -ne 9 -or
@@ -189,11 +191,12 @@ function Test-NetworkTopologyCollectorPayload {
             }
             if($Payload.executionContext -ne $expectedContext){return $false}
         }
-        foreach($collectionName in 'adapters','profiles','ipConfigurations','routes','resolvers','vpnComponents','securityComponents','connections'){
-            if(@($Payload.$collectionName).Count -gt [int]$Policy.collector.maximumItemsPerScope){return $false}
-        }
+        $projected=0L
         foreach($kind in 'adapters','profiles','ipConfigurations','routes','resolvers','vpnComponents','securityComponents','connections'){
             foreach($x in @($Payload.$kind)){if(-not (Test-NetworkTopologyItem $kind $x)){return $false}}
+            $projected += 4608L * @($Payload.$kind).Count
+            $projected += 2L * [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $Payload.$kind -Depth 8 -Compress))
+            if ($projected -gt [long]$Policy.collector.projectedMaximumBytes) { return $false }
         }
         if(-not (Test-NetworkTopologyObjectShape $Payload.proxy @('enabled','server','autoConfigUrl')) -or $Payload.proxy.enabled -isnot [bool] -or -not (Test-NetworkTopologyString $Payload.proxy.server 1024 -AllowNull) -or -not (Test-NetworkTopologyString $Payload.proxy.autoConfigUrl 1024 -AllowNull)){return $false}
         $expected=@($Policy.localScopes.scopeId)+@($Policy.networkDependentScopes.scopeId)
@@ -376,7 +379,18 @@ $PSModuleAutoLoadingPreference='None'
 function New-Scope([string]$id){[pscustomobject][ordered]@{scopeId=$id;state='Complete';reasonCode=''}}
 function Set-Scope($scopes,[string]$id,[string]$state,[string]$reason){$s=@($scopes|Where-Object scopeId -eq $id)[0];if($s.state -eq 'Complete' -or $state -in @('Denied','Failed','Malformed','Unsupported')){$s.state=$state;$s.reasonCode=$reason}}
 function Failure-State([Exception]$e){if($e -is [UnauthorizedAccessException] -or $e.HResult -eq -2147024891){'Denied'}else{'Failed'}}
-function Add-Bounded($list,$item,[int]$maximum,$scopes,[string]$scope){if($list.Count -ge $maximum){Set-Scope $scopes $scope 'Partial' 'NETWORK.EVIDENCE_BOUND_EXCEEDED';return};$null=$list.Add($item)}
+function Add-Bounded($list,$item,[int]$maximum,$scopes,[string]$scope){
+    # One shared budget for the snapshot. Reserve space for status, proxy and
+    # framing, then account for both wire data and expansion into typed facts.
+    $bytes=1+[Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $item -Depth 6 -Compress))
+    $cost=4608+2*$bytes
+    if($list.Count -ge $maximum -or $bytes -gt $budget.wire -or $cost -gt $budget.record){
+        Set-Scope $scopes $scope 'Partial' 'NETWORK.EVIDENCE_BOUND_EXCEEDED';return
+    }
+    $budget.wire-=$bytes
+    $budget.record-=$cost
+    $null=$list.Add($item)
+}
 function Valid-Text($value,[int]$maximum){$value -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$value) -and [Text.Encoding]::UTF8.GetByteCount([string]$value) -le $maximum}
 function Address-Family([Net.Sockets.AddressFamily]$family){if($family -eq [Net.Sockets.AddressFamily]::InterNetwork){'IPv4'}elseif($family -eq [Net.Sockets.AddressFamily]::InterNetworkV6){'IPv6'}else{$null}}
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent();$principal=[Security.Principal.WindowsPrincipal]::new($identity)
@@ -385,33 +399,104 @@ if($actualSid -eq 'S-1-5-18' -or $principal.IsInRole([Security.Principal.Windows
 $maximum=[int]$env:WINPCINFO_NETWORK_MAXIMUM
 $scopeIds=@('scope:network.adapters','scope:network.connection-profiles','scope:network.ip-configuration','scope:network.routes','scope:network.resolvers','scope:network.proxy','scope:network.vpn-components','scope:network.security-components','scope:network.local-connections')
 $scopes=@($scopeIds|ForEach-Object {New-Scope $_})
-$adapters=[Collections.Generic.List[object]]::new();$ips=[Collections.Generic.List[object]]::new();$resolvers=[Collections.Generic.List[object]]::new();$interfaceIndexById=@{}
-try{
-    [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()|ForEach-Object {
-        try{
-            $properties=$_.GetIPProperties();$ipv4=$null;$ipv6=$null
-            try{$ipv4=$properties.GetIPv4Properties()}catch{}
-            try{$ipv6=$properties.GetIPv6Properties()}catch{}
-            $index=if($null -ne $ipv4){[int]$ipv4.Index}elseif($null -ne $ipv6){[int]$ipv6.Index}else{$null}
-            if($null -eq $index -or -not (Valid-Text $_.Name 256) -or -not (Valid-Text $_.Description 512)){Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_MALFORMED'}else{
-                $interfaceIndexById[[string]$_.Id]=$index
-                $status=switch([string]$_.OperationalStatus){'Up'{'Up'};'Down'{'Down'};'NotPresent'{'Disconnected'};default{'Unknown'}}
-                $hardware=if($_.NetworkInterfaceType -in @([Net.NetworkInformation.NetworkInterfaceType]::Loopback,[Net.NetworkInformation.NetworkInterfaceType]::Tunnel)){$false}else{$null}
-                Add-Bounded $adapters ([pscustomobject][ordered]@{name=[string]$_.Name;description=[string]$_.Description;status=$status;interfaceIndex=$index;linkSpeed=[long][Math]::Max(0,$_.Speed);hardwareInterface=$hardware}) $maximum $scopes 'scope:network.adapters'
+$budget=@{wire=262144-24576;record=8388608-128}
+$adapters=[Collections.Generic.List[object]]::new()
+$ips=[Collections.Generic.List[object]]::new()
+$resolvers=[Collections.Generic.List[object]]::new()
+function Add-ResolverGroup($group,$family,$index) {
+    Add-Bounded $resolvers ([pscustomobject][ordered]@{
+        interfaceIndex=$index;addressFamily=$family;addresses=$group.ToArray()
+    }) $maximum $scopes 'scope:network.resolvers'
+    $group.Clear()
+}
+try {
+    foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        # Interface identity is shared. Adapter metadata, unicast addresses
+        # and resolver lists can fail independently once an index is known.
+        $indexes=@{}
+        try {
+            $properties=$nic.GetIPProperties()
+            foreach ($family in 'IPv4','IPv6') {
+                try {
+                    $details=if ($family -eq 'IPv4') { $properties.GetIPv4Properties() } else { $properties.GetIPv6Properties() }
+                    if ($null -ne $details -and $null -ne $details.Index -and [int]$details.Index -ge 0) {
+                        $indexes[$family]=[int]$details.Index
+                    }
+                } catch { continue }
             }
-            foreach($unicast in @($properties.UnicastAddresses)){
-                $family=Address-Family $unicast.Address.AddressFamily;if($null -eq $family){continue}
-                $prefix=if($family -eq 'IPv4'){$unicast.PrefixLength}else{$unicast.PrefixLength};$gateway=@($properties.GatewayAddresses|Where-Object {$_.Address.AddressFamily -eq $unicast.Address.AddressFamily}|Select-Object -First 1)
-                Add-Bounded $ips ([pscustomobject][ordered]@{interfaceIndex=$index;addressFamily=$family;address=$unicast.Address.ToString();prefixLength=[int]$prefix;defaultGateway=if($gateway.Count){$gateway[0].Address.ToString()}else{$null}}) $maximum $scopes 'scope:network.ip-configuration'
+            if (-not $indexes.Count) { throw 'No interface index' }
+        } catch {
+            Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_INDEX_UNAVAILABLE'
+            Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_INDEX_UNAVAILABLE'
+            Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.RESOLVER_INDEX_UNAVAILABLE'
+            continue
+        }
+        try {
+            if (-not (Valid-Text $nic.Name 256) -or -not (Valid-Text $nic.Description 512) -or $null -eq $nic.Speed) {
+                throw 'Invalid adapter metadata'
             }
-            foreach($family in @('IPv4','IPv6')){
-                $addresses=@($properties.DnsAddresses|Where-Object {(Address-Family $_.AddressFamily) -eq $family}|Select-Object -First 5|ForEach-Object {$_.ToString()})
-                if($addresses.Count -gt 4){Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.EVIDENCE_BOUND_EXCEEDED';$addresses=@($addresses|Select-Object -First 4)}
-                if($addresses.Count){Add-Bounded $resolvers ([pscustomobject][ordered]@{interfaceIndex=$index;addressFamily=$family;addresses=$addresses}) $maximum $scopes 'scope:network.resolvers'}
+            $index=if ($indexes.ContainsKey('IPv4')) { $indexes.IPv4 } else { $indexes.IPv6 }
+            $status=switch ([string]$nic.OperationalStatus) { 'Up'{'Up'}; 'Down'{'Down'}; 'NotPresent'{'Disconnected'}; default{'Unknown'} }
+            $hardware=if ($nic.NetworkInterfaceType -in @([Net.NetworkInformation.NetworkInterfaceType]::Loopback,[Net.NetworkInformation.NetworkInterfaceType]::Tunnel)) { $false } else { $null }
+            Add-Bounded $adapters ([pscustomobject][ordered]@{
+                name=[string]$nic.Name;description=[string]$nic.Description;status=$status;interfaceIndex=$index
+                linkSpeed=[Math]::Max(0L,[long]$nic.Speed);hardwareInterface=$hardware
+            }) $maximum $scopes 'scope:network.adapters'
+        } catch { Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_MALFORMED' }
+
+        $gateways=@{}
+        try {
+            foreach ($gateway in $properties.GatewayAddresses) {
+                try {
+                    if ($gateway.Address -isnot [Net.IPAddress]) { throw 'Invalid gateway' }
+                    $family=Address-Family $gateway.Address.AddressFamily
+                    if ($family -and -not $gateways.ContainsKey($family)) { $gateways[$family]=$gateway.Address.ToString() }
+                } catch { Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_MALFORMED' }
             }
-        }catch{Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_MALFORMED';Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_MALFORMED';Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.RESOLVER_MALFORMED'}
+        } catch { Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_SOURCE_FAILED' }
+        try {
+            foreach ($unicast in $properties.UnicastAddresses) {
+                try {
+                    if ($unicast.Address -isnot [Net.IPAddress] -or $null -eq $unicast.PrefixLength) { throw 'Invalid address' }
+                    $family=Address-Family $unicast.Address.AddressFamily
+                    if (-not $family) { continue }
+                    $prefix=[int]$unicast.PrefixLength
+                    if (-not $indexes.ContainsKey($family) -or $prefix -lt 0 -or $prefix -gt 128 -or
+                        ($family -eq 'IPv4' -and $prefix -gt 32)) { throw 'Invalid address context' }
+                    Add-Bounded $ips ([pscustomobject][ordered]@{
+                        interfaceIndex=$indexes[$family];addressFamily=$family;address=$unicast.Address.ToString()
+                        prefixLength=$prefix;defaultGateway=$gateways[$family]
+                    }) $maximum $scopes 'scope:network.ip-configuration'
+                } catch { Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_MALFORMED' }
+            }
+        } catch { Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_SOURCE_FAILED' }
+
+        # Preserve resolver order across families. Four addresses fit a row.
+        $group=[Collections.Generic.List[string]]::new()
+        $prior=''
+        try {
+            foreach ($address in $properties.DnsAddresses) {
+                try {
+                    if ($address -isnot [Net.IPAddress]) { throw 'Invalid resolver' }
+                    $family=Address-Family $address.AddressFamily
+                    if (-not $family) { continue }
+                    if (-not $indexes.ContainsKey($family)) { throw 'No resolver interface index' }
+                    if ($group.Count -and ($prior -ne $family -or $group.Count -eq 4)) {
+                        Add-ResolverGroup $group $prior $indexes[$prior]
+                    }
+                    $prior=$family
+                    $group.Add($address.ToString())
+                } catch { Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.RESOLVER_MALFORMED' }
+            }
+        } catch { Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.RESOLVER_SOURCE_FAILED' }
+        if ($group.Count) { Add-ResolverGroup $group $prior $indexes[$prior] }
     }
-}catch{$s=Failure-State $_.Exception;Set-Scope $scopes 'scope:network.adapters' $s 'NETWORK.ADAPTER_SOURCE_FAILED';Set-Scope $scopes 'scope:network.ip-configuration' $s 'NETWORK.IP_CONFIGURATION_SOURCE_FAILED';Set-Scope $scopes 'scope:network.resolvers' $s 'NETWORK.RESOLVER_SOURCE_FAILED'}
+} catch {
+    $s=Failure-State $_.Exception
+    Set-Scope $scopes 'scope:network.adapters' $s 'NETWORK.ADAPTER_SOURCE_FAILED'
+    Set-Scope $scopes 'scope:network.ip-configuration' $s 'NETWORK.IP_CONFIGURATION_SOURCE_FAILED'
+    Set-Scope $scopes 'scope:network.resolvers' $s 'NETWORK.RESOLVER_SOURCE_FAILED'
+}
 if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 1 }
 $profiles=[Collections.Generic.List[object]]::new()
 try{
@@ -448,7 +533,7 @@ namespace WinPCInfo.NetworkTopology {
   }
 }
 "@}
-    $exceeded=$false;$malformed=$false;foreach($profile in [WinPCInfo.NetworkTopology.NetworkProfileReader]::Read($maximum,[ref]$exceeded,[ref]$malformed)){$null=$profiles.Add([pscustomobject][ordered]@{name=[string]$profile.name;category=[string]$profile.category;ipv4Connectivity=[string]$profile.ipv4Connectivity;ipv6Connectivity=[string]$profile.ipv6Connectivity;interfaceIndex=[int]$profile.interfaceIndex})}
+    $exceeded=$false;$malformed=$false;foreach($profile in [WinPCInfo.NetworkTopology.NetworkProfileReader]::Read($maximum,[ref]$exceeded,[ref]$malformed)){Add-Bounded $profiles ([pscustomobject][ordered]@{name=[string]$profile.name;category=[string]$profile.category;ipv4Connectivity=[string]$profile.ipv4Connectivity;ipv6Connectivity=[string]$profile.ipv6Connectivity;interfaceIndex=[int]$profile.interfaceIndex}) $maximum $scopes 'scope:network.connection-profiles'}
     if($exceeded){Set-Scope $scopes 'scope:network.connection-profiles' 'Partial' 'NETWORK.EVIDENCE_BOUND_EXCEEDED'};if($malformed){Set-Scope $scopes 'scope:network.connection-profiles' 'Partial' 'NETWORK.PROFILE_MALFORMED'}
 }catch{$s=Failure-State $_.Exception;Set-Scope $scopes 'scope:network.connection-profiles' $s 'NETWORK.PROFILE_SOURCE_FAILED'}
 if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 2 }
@@ -490,7 +575,7 @@ namespace WinPCInfo.NetworkTopology {
   }
 }
 "@}
-    $exceeded=$false;$malformed=$false;foreach($route in [WinPCInfo.NetworkTopology.NativeRouteReader]::GetIpForwardTable($maximum,[ref]$exceeded,[ref]$malformed)){$null=$routes.Add([pscustomobject][ordered]@{addressFamily=[string]$route.addressFamily;destinationPrefix=[string]$route.destinationPrefix;nextHop=[string]$route.nextHop;interfaceIndex=[int]$route.interfaceIndex;metric=[int]$route.metric})}
+    $exceeded=$false;$malformed=$false;foreach($route in [WinPCInfo.NetworkTopology.NativeRouteReader]::GetIpForwardTable($maximum,[ref]$exceeded,[ref]$malformed)){Add-Bounded $routes ([pscustomobject][ordered]@{addressFamily=[string]$route.addressFamily;destinationPrefix=[string]$route.destinationPrefix;nextHop=[string]$route.nextHop;interfaceIndex=[int]$route.interfaceIndex;metric=[int]$route.metric}) $maximum $scopes 'scope:network.routes'}
     if($exceeded){Set-Scope $scopes 'scope:network.routes' 'Partial' 'NETWORK.EVIDENCE_BOUND_EXCEEDED'};if($malformed){Set-Scope $scopes 'scope:network.routes' 'Partial' 'NETWORK.ROUTE_MALFORMED'}
 }catch{$s=Failure-State $_.Exception;Set-Scope $scopes 'scope:network.routes' $s 'NETWORK.ROUTE_SOURCE_FAILED'}
 if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 3 }
@@ -558,7 +643,7 @@ function Invoke-BoundedNetworkTopologySnapshot {
     $source=((Get-CollectorCheckpointSource) + [Environment]::NewLine + (Get-NetworkTopologyLiveSource));$encoded=ConvertTo-NetworkTopologyEncodedCommand -Source $source
     $started=[DateTimeOffset]::UtcNow;$executable=[IO.Path]::GetFullPath((Join-Path $PSHOME 'pwsh.exe'))
     if(-not [IO.File]::Exists($executable) -or -not [string]::Equals($executable,[Environment]::ProcessPath,[StringComparison]::OrdinalIgnoreCase)){return [pscustomobject]@{succeeded=$false;payload=$null;reasonCode='NETWORK.BOUNDARY_UNAVAILABLE';startedAt=$started;completedAt=[DateTimeOffset]::UtcNow}}
-    $environment=Get-NetworkTopologyWorkerEnvironment -AssessmentUserSid $AssessmentUserSid -MaximumItems ([int]$collector.maximumItemsPerScope)
+    $environment=Get-NetworkTopologyWorkerEnvironment -AssessmentUserSid $AssessmentUserSid -MaximumItems ([int][Math]::Ceiling([long]$collector.projectedMaximumBytes / 4608.0))
     $eventName="Local\WINPCInfo-NetworkTopology-$([Guid]::NewGuid().ToString('N'))";$created=$false;$event=$null
     try{
         $event=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$eventName,[ref]$created);if(-not $created){throw 'Event ownership failed.'}

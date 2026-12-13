@@ -861,14 +861,26 @@ if ($Operation -like 'Context*') {
         $activationAvailability = 'Available'
         $activationStatus = $null
         try {
-            $licenseRows = @(Get-CimInstance -ClassName SoftwareLicensingProduct `
+            # Fold each projected status as it arrives. The preparation bound
+            # is on retained source rows. One numeric result is sufficient even
+            # if the provider lists hundreds of Windows licensing products.
+            # Publish only after enumeration succeeds. Null rows cannot imply
+            # a negative result, and malformed rows invalidate this source only.
+            $status = $null
+            $unknown = $false
+            Get-CimInstance -ClassName SoftwareLicensingProduct `
                 -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" `
-                -Property LicenseStatus -ErrorAction Stop | Select-Object -First 17)
-            $statusCodes = @($licenseRows | Where-Object { $null -ne $_.LicenseStatus } |
-                ForEach-Object { [int] $_.LicenseStatus })
-            if ($licenseRows.Count -gt 16) { $activationAvailability = 'Constrained' }
-            elseif (1 -in $statusCodes) { $activationStatus = 1 }
-            elseif ($statusCodes.Count -eq $licenseRows.Count -and $statusCodes.Count -gt 0) { $activationStatus = [int] $statusCodes[0] }
+                -Property LicenseStatus -ErrorAction Stop | ForEach-Object {
+                    $v = $_.LicenseStatus
+                    if ($null -eq $v) { $unknown = $true }
+                    elseif (($v -isnot [uint32] -and $v -isnot [int]) -or $v -lt 0 -or $v -gt 6) {
+                        $activationAvailability = 'Malformed'
+                    }
+                    elseif ($v -eq 1 -or $null -eq $status) { $status = [int]$v }
+                }
+            if ($activationAvailability -eq 'Available' -and ($status -eq 1 -or -not $unknown)) {
+                $activationStatus = $status
+            }
         }
         catch { $activationAvailability = Get-DeviceSourceAccessState -Failure $_ }
         $script:progressPipe.WriteByte(4)
@@ -1584,7 +1596,7 @@ function Invoke-ApprovedCollectorProcess {
                 (@($propertyNames | Sort-Object) -join '|') -eq
                     'activationAvailability|activationStatus|architecture|batteryAvailability|batteryChargePercent|batteryPresent|batteryRuntimeMinutes|batteryStatus|build|chassisAvailability|chassisTypeCodes|computerSystemType|hypervisorPresent|manufacturer|memoryBytes|model|operatingSystemSku|processorName|sourceLocale' -and
                 (Test-BoundedBaseDevicePayload -Payload $output) -and
-                [string]$output.activationAvailability -in @('Available','Unavailable','Denied','Constrained','Unsupported') -and
+                [string]$output.activationAvailability -in @('Available','Unavailable','Denied','Constrained','Unsupported','Malformed') -and
                 [string]$output.chassisAvailability -in @('Available','Unavailable','Denied','Constrained','Unsupported','Malformed') -and
                 [string]$output.batteryAvailability -in @('Available','Unavailable','Denied','Constrained','Unsupported') -and
                 ($null -eq $output.activationStatus -or (

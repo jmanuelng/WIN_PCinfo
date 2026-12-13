@@ -988,7 +988,7 @@ function Get-OwnedEvidenceArtifactDefinition {
         kind = $Kind
         directoryName = 'evidence-viewing'
         extension = '.view'
-        maximumBytes = [int] $policy.temporaryEvidence.maximumArtifactBytes
+        maximumBytes = [int] $policy.maximumViewingArtifactBytes
         maximumCount = 1
         sizeReasonCode = 'VIEWING.ARTIFACT_SIZE_EXCEEDED'
         ownerReasonCode = 'VIEWING.RUN_OWNER_MISMATCH'

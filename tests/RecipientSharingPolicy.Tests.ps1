@@ -22,9 +22,9 @@ $policyJson = Get-Content -LiteralPath $policyPath -Raw
 Assert-Equal $true (Test-Json -Json $policyJson -SchemaFile $policySchemaPath) `
     'the release policy satisfies its exact schema'
 $policy = $policyJson | ConvertFrom-Json -Depth 20
-Assert-Equal 'win-pcinfo.recipient-sharing/1.1.0' $policy.policyId `
+Assert-Equal 'win-pcinfo.recipient-sharing/1.2.0' $policy.policyId `
     'the sharing policy has a stable release identity'
-Assert-Equal 1048576 $policy.restrictedReportExport.maximumBytes 'export accepts the bounded facts-first HTML'
+Assert-Equal 16777216 $policy.restrictedReportExport.maximumBytes 'export accepts the bounded facts-first HTML'
 Assert-Equal 1 $policy.recipient.maximumRecipients `
     'at most one recipient may be fixed before collection'
 Assert-Equal 3072 $policy.recipient.rsa.defaultKeyBits `

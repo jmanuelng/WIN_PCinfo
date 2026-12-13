@@ -765,8 +765,7 @@
           "maximumAttempts": 1,
           "deadlineMilliseconds": 300000,
           "resultMaximumUtf8Bytes": 1048576,
-          "maximumEntriesPerScope": 64,
-          "maximumTotalEntries": 128,
+          "projectedMaximumBytes": 12582912,
           "cleanup": "CoordinatorOwnedJobObjectWorkerAndCompilerBoundaryVerifiedAbsent"
         },
         "sourceCatalog": [
@@ -945,7 +944,7 @@
             "writesAllowed": false,
             "maximumAttempts": 1,
             "deadlineMilliseconds": 300000,
-            "maximumInputObservations": 4096,
+            "maximumInputObservations": 32768,
             "maximumOutputFindings": 1,
             "cleanup": "NoArtifacts",
             "missingEvidenceOutcome": "Indeterminate"
@@ -967,7 +966,7 @@
             "writesAllowed": false,
             "maximumAttempts": 1,
             "deadlineMilliseconds": 300000,
-            "maximumInputObservations": 4096,
+            "maximumInputObservations": 32768,
             "maximumOutputFindings": 1,
             "cleanup": "NoArtifacts",
             "missingEvidenceOutcome": "Indeterminate"
@@ -989,7 +988,7 @@
             "writesAllowed": false,
             "maximumAttempts": 1,
             "deadlineMilliseconds": 300000,
-            "maximumInputObservations": 8192,
+            "maximumInputObservations": 32768,
             "maximumOutputFindings": 1,
             "cleanup": "NoArtifacts",
             "missingEvidenceOutcome": "Indeterminate"
@@ -3117,14 +3116,7 @@
           "deadlineMilliseconds": 300000,
           "resultSerialization": "Utf8Json",
           "resultMaximumUtf8Bytes": 262144,
-          "resultBoundDerivation": {
-            "maximumAdmittedPayloadUtf8Bytes": 160196,
-            "fixtureShape": "EveryClosedCollectionAtEightItemsEveryFreeTextAtItsMaximumUtf8LengthControlCharactersAtSixByteJsonEscapeExpansion",
-            "serialization": "ConvertToJsonCompressDepth10Utf8NoBom",
-            "computedWorstCaseUtf8Bytes": 160196,
-            "ceilingRounding": "NextPowerOfTwo"
-          },
-          "maximumItemsPerScope": 8,
+          "projectedMaximumBytes": 8388608,
           "cleanup": "CoordinatorOwnedJobObjectAndWorkerVerifiedAbsent"
         },
         "localScopes": [
@@ -3418,7 +3410,7 @@
             "writesAllowed": false,
             "maximumAttempts": 1,
             "deadlineMilliseconds": 100,
-            "maximumInputObservations": 384,
+            "maximumInputObservations": 16384,
             "maximumOutputFindings": 1,
             "cleanup": "NoArtifacts",
             "missingEvidenceOutcome": "Indeterminate"
@@ -3440,7 +3432,7 @@
             "writesAllowed": false,
             "maximumAttempts": 1,
             "deadlineMilliseconds": 100,
-            "maximumInputObservations": 64,
+            "maximumInputObservations": 16384,
             "maximumOutputFindings": 1,
             "cleanup": "NoArtifacts",
             "missingEvidenceOutcome": "Indeterminate"

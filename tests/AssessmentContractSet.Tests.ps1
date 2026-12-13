@@ -20,9 +20,9 @@ $contractSet = $contractSetJson | ConvertFrom-Json -Depth 30
 Assert-Equal '2020-12' $contractSet.schemaDraft 'the Contract Set identifies the exact schema draft'
 Assert-Equal '1.14.0' $contractSet.contractVersion `
     'the additive printer-driver environment and model contract has an explicit version'
-Assert-Equal 2097152 $contractSet.limits.maximumDocumentUtf8Bytes `
-    'the combined profile has a finite release-owned 2 MiB document ceiling'
-Assert-Equal 6144 $contractSet.limits.maximumArrayItems `
+Assert-Equal 33554432 $contractSet.limits.maximumDocumentUtf8Bytes `
+    'the combined profile has a finite release-owned 32 MiB document ceiling'
+Assert-Equal 49152 $contractSet.limits.maximumArrayItems `
     'the bounded per-scope software inventory fits the deliberate finite array ceiling'
 Assert-Equal 264 @($contractSet.fieldDefinitions).Count `
     'historical fields remain while both bounded printer-driver environment and model fields are admitted'

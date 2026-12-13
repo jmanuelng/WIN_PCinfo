@@ -642,6 +642,64 @@ public static class WinPCInfoEffectivePolicyNativeSource
         finally { LsaClose(policy); }
     }
 
+    // Windows SDK iwscapi.h. Bind the exact COM class and dual vtables.
+    // Item is an indexed property. Neither a ProgID nor late binding is required.
+    [ComImport, Guid("17072F7B-9ABE-4A74-A261-1EB76B55107A")]
+    private class WSCProductList { }
+
+    [ComImport, Guid("722A338C-6E8E-4E72-AC27-1417FB0C81C2"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface IWSCProductList
+    {
+        void Initialize(uint provider);
+        int get_Count();
+        [return: MarshalAs(UnmanagedType.Interface)]
+        IWscProduct get_Item(uint index);
+    }
+
+    [ComImport, Guid("8C38232E-3A45-4A27-92B0-1A16A975F669"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface IWscProduct
+    {
+        [return: MarshalAs(UnmanagedType.BStr)]
+        string get_ProductName();
+    }
+
+    public sealed class SecurityProducts
+    {
+        public int Count;
+        public readonly List<string> Names = new List<string>();
+        public bool Incomplete;
+    }
+
+    public static SecurityProducts ReadSecurityProducts(uint provider)
+    {
+        if (provider != WSC_SECURITY_PROVIDER_FIREWALL && provider != WSC_SECURITY_PROVIDER_ANTIVIRUS)
+            throw new InvalidOperationException("Unexpected WSC category.");
+        var products = new SecurityProducts();
+        var list = (IWSCProductList)new WSCProductList();
+        try
+        {
+            list.Initialize(provider);
+            products.Count = list.get_Count();
+            if (products.Count < 0) throw new System.IO.InvalidDataException();
+            for (uint index = 0; index < Math.Min(products.Count, 4); index++)
+            {
+                IWscProduct product = null;
+                try
+                {
+                    product = list.get_Item(index);
+                    string name = product?.get_ProductName();
+                    if (String.IsNullOrWhiteSpace(name) || System.Text.Encoding.UTF8.GetByteCount(name) > 256)
+                        products.Incomplete = true;
+                    else products.Names.Add(name);
+                }
+                catch (COMException) { products.Incomplete = true; }
+                finally { if (product != null) Marshal.ReleaseComObject(product); }
+            }
+            return products;
+        }
+        finally { Marshal.ReleaseComObject(list); }
+    }
+
     public static string ReadSecurityProviderHealth(uint provider)
     {
         if (provider != WSC_SECURITY_PROVIDER_FIREWALL &&
@@ -650,6 +708,8 @@ public static class WinPCInfoEffectivePolicyNativeSource
         WSC_SECURITY_PROVIDER_HEALTH health;
         int hr = WscGetSecurityProviderHealth(provider, out health);
         if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+        // S_FALSE means WSC could not report the category health.
+        if (hr != 0) throw new System.IO.EndOfStreamException();
         switch (health)
         {
             case WSC_SECURITY_PROVIDER_HEALTH.GOOD: return "Good";
@@ -1377,6 +1437,34 @@ function Read-WinrmConfigurationDword {
     $value
 }
 
+function Limit-WdacResultFrame {
+    param($Body,[int]$MaximumBytes)
+    # The full envelope, firmware and administrator details share this frame.
+    # Only shrink a previously validated CiTool projection. Write-Frame still
+    # rejects an oversized baseline, even if no inventory rows will fit.
+    $policy=$Body.effectivePolicy
+    $rows=$policy.wdacPolicies
+    if ($rows.Count -eq 0) { throw 'The privileged result exceeds the frame.' }
+    $policy.wdacPolicies=@()
+    Set-EffectivePolicyScopeState $policy @(44) Partial 'POLICY.WDAC_FRAME_LIMIT_CHANNEL_UNKNOWN'
+    $base=ConvertTo-Json -InputObject $Body -Compress -Depth 5
+    $remaining=$MaximumBytes-[Text.Encoding]::UTF8.GetByteCount($base)
+    $kept=[Collections.Generic.List[object]]::new()
+    foreach ($row in $rows) {
+        $cost=[Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $row -Compress -Depth 5))
+        if ($kept.Count) { $cost++ }
+        if ($cost -gt $remaining) { break }
+        $remaining-=$cost
+        $kept.Add($row)
+    }
+    $policy.wdacPolicies=$kept.ToArray()
+    if (-not $kept.Count) {
+        Set-EffectivePolicyScopeState $policy @(44) Constrained 'POLICY.WDAC_FRAME_LIMIT'
+        $null=Complete-EffectivePolicyLayerStates $policy
+    }
+    ConvertTo-Json -InputObject $Body -Compress -Depth 5
+}
+
 function Read-CiToolJson {
     # The child inherits the owned worker Job. Only the fixed inbox executable
     # and listing switches run; output is capped before JSON parsing. Neither
@@ -1795,19 +1883,15 @@ function Get-LiveEffectivePolicyResult {
     )){
         try {
             $health=[WinPCInfoEffectivePolicyNativeSource]::ReadSecurityProviderHealth([uint32]$providerDefinition.providerValue)
-            $productList=New-Object -ComObject 'WSCProductList'
-            $null=$productList.Initialize([int]$providerDefinition.providerValue)
-            $providers=@()
-            for($index=0;$index -lt [Math]::Min([int]$productList.Count,4);$index++){
-                $product=$productList.Item($index)
-                $name=[string]$product.ProductName
-                if([string]::IsNullOrWhiteSpace($name)){
-                    throw 'Malformed result.'
-                }
-                $providers+=,[ordered]@{name=$name;health=[string]$health}
-            }
-            $result.($providerDefinition.property)=@($providers)
-            if([int]$productList.Count -gt 4){
+            $products=[WinPCInfoEffectivePolicyNativeSource]::ReadSecurityProducts([uint32]$providerDefinition.providerValue)
+            $providers=@(foreach($name in $products.Names){
+                [ordered]@{name=$name;health=[string]$health}
+            })
+            $result.($providerDefinition.property)=$providers
+            if($products.Incomplete){
+                $state=if($providers.Count){'Partial'}else{'Failed'}
+                Set-EffectivePolicyScopeState $result @($providerDefinition.scopeIndex) $state "$($providerDefinition.reasonPrefix)_ENTRY_INCOMPLETE"
+            } elseif($products.Count -gt 4){
                 Set-EffectivePolicyScopeState $result @($providerDefinition.scopeIndex) Partial "$($providerDefinition.reasonPrefix)_EVIDENCE_BOUND_EXCEEDED"
             } elseif(@($providers).Count -gt 1){
                 Set-EffectivePolicyScopeState $result @($providerDefinition.scopeIndex) Partial 'POLICY.SECURITY_PROVIDER_MULTIPLE_REGISTRATIONS'
@@ -1815,7 +1899,8 @@ function Get-LiveEffectivePolicyResult {
                 Set-EffectivePolicyScopeState $result @($providerDefinition.scopeIndex) Complete ''
             }
         } catch {
-            $state=Get-WorkerAccessState $_
+            $state=Get-PlatformFailureState $_
+            if($_.Exception.GetBaseException().HResult -in @(-2147221164,-2147467262)){$state='Unsupported'}
             $result.($providerDefinition.property)=@()
             Set-EffectivePolicyScopeState $result @($providerDefinition.scopeIndex) $state "$($providerDefinition.reasonPrefix)_$($state.ToUpperInvariant())"
         }
@@ -2307,7 +2392,8 @@ function Get-LiveEffectivePolicyResult {
         $property=$inventory.PSObject.Properties['Policies']
         if($null -eq $property -or $null -eq $property.Value -or $property.Value -isnot [Array]){throw [IO.InvalidDataException]::new()}
         $items=@($property.Value)
-        foreach($item in $items|Select-Object -First 8){
+        # CiTool JSON has already passed the strict 64 KiB input check.
+        $result.wdacPolicies=@(foreach($item in $items){
             $values=@{}
             foreach($name in @('IsEnforced','IsSystemPolicy','IsSignedPolicy')){
                 $raw=$item.PSObject.Properties[$name]
@@ -2317,10 +2403,10 @@ function Get-LiveEffectivePolicyResult {
                 if($value -isnot [bool]){throw [IO.InvalidDataException]::new()}
                 $values[$name]=$value
             }
-            $result.wdacPolicies+=,@{deploymentChannel='Unknown';enforcementState=if($values.IsEnforced){'Active'}else{'Inactive'};platformPolicy=$values.IsSystemPolicy;signedPolicy=$values.IsSignedPolicy}
-        }
+            [ordered]@{deploymentChannel='Unknown';enforcementState=if($values.IsEnforced){'Active'}else{'Inactive'};platformPolicy=$values.IsSystemPolicy;signedPolicy=$values.IsSignedPolicy}
+        })
         $state=if($items.Count){'Partial'}else{'Complete'}
-        $reason=if($items.Count -gt 8){'POLICY.WDAC_BOUND_EXCEEDED'}else{'POLICY.WDAC_DEPLOYMENT_CHANNEL_UNKNOWN'}
+        $reason='POLICY.WDAC_DEPLOYMENT_CHANNEL_UNKNOWN'
         Set-EffectivePolicyScopeState $result @(44) $state $reason
     } catch {
         $state=Get-PlatformFailureState $_;$result.wdacPolicies=@()
@@ -2490,6 +2576,10 @@ try {
         } else { New-SyntheticEffectivePolicyResult -Scenario ([string]$configuration.effectivePolicyScenario) }
     }
     $result = $resultBody | ConvertTo-Json -Compress -Depth 5
+    if ([Text.Encoding]::UTF8.GetByteCount($result) -gt $maximumBytes -and $resultBody.Contains('effectivePolicy') -and
+        $resultBody.effectivePolicy.Contains('wdacPolicies')) {
+        $result = Limit-WdacResultFrame -Body $resultBody -MaximumBytes $maximumBytes
+    }
     Write-Frame -Stream $pipe -Json $result -MaximumBytes $maximumBytes -Token $tokenSource.Token
     if ($configuration.systemEnabled) {
         Invoke-SystemActivationWorker -Stream $pipe -Configuration $configuration -InitiatingSid $initiatingSid -Token $tokenSource.Token

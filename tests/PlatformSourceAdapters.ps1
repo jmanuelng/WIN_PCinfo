@@ -149,7 +149,7 @@ function Assert-PlatformSourceReport {
         Assert-Equal 'Active' @($Record.observations|Where-Object fieldId -eq 'field:policy.wdac.enforcement-state')[0].value 'CiTool active policy does not imply enforced deny rules'
         Assert-Equal 'Unknown' @($Record.observations|Where-Object fieldId -eq 'field:policy.wdac.deployment-channel')[0].value 'missing deployment channel remains unknown'
     }
-    if($Scenario -eq 'WdacBound'){Assert-Equal 8 @($Record.observations|Where-Object fieldId -eq 'field:policy.wdac.enforcement-state').Count 'WDAC inventory respects its eight-policy bound'}
+    if($Scenario -eq 'WdacBound'){Assert-Equal 9 @($Record.observations|Where-Object fieldId -eq 'field:policy.wdac.enforcement-state').Count 'all nine WDAC policies fit the shared privileged result frame'}
     if($states['applocker.csp-channel'] -eq 'Complete'){
         Assert-Equal 'AuditOnly' @($Record.observations|Where-Object fieldId -eq 'field:policy.applocker.csp.enforcement-mode')[0].value 'SYSTEM CSP evidence is distinct from GP'
         foreach($observation in @($Record.observations|Where-Object fieldId -like 'field:policy.applocker.csp.*')){

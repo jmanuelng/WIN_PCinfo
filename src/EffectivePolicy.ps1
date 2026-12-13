@@ -846,7 +846,8 @@ function Test-EffectivePolicyCollectorPayload {
             @($Payload.antivirusProviders).Count -gt [int]$Policy.collectors[0].maximumSecurityProvidersPerCategory -or
             @($Payload.firewallProviders).Count -gt [int]$Policy.collectors[0].maximumSecurityProvidersPerCategory -or
             @($Payload.defenderAsrRules).Count -gt [int]$Policy.collectors[0].maximumAsrRules -or
-            @($Payload.bitLockerProtectors).Count -gt 8 -or @($Payload.wdacPolicies).Count -gt 8 -or
+            @($Payload.bitLockerProtectors).Count -gt 8 -or $Payload.wdacPolicies -isnot [Array] -or
+            [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $Payload.wdacPolicies -Compress -Depth 5)) -gt [int]$Policy.collectors[0].resultMaximumUtf8Bytes -or
             @($Payload.appLockerGpCollections).Count -gt 8 -or
             @($Payload.appLockerCspCollections).Count -gt 8 -or
             @($Payload.smartScreenSignals).Count -ne 3){return $false}

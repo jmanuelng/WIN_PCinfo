@@ -20,10 +20,10 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 # Qualification is bound to the reviewed release vocabulary. A schema change
 # requires an applicability review, not an automatic claim from old counts.
 $schemaPins = [ordered]@{
-    'assessment-record.schema.json' = 'c550ad7fcb86bb6d476f4da18c431b1c432f833ab5bbe34bfb5d4f1e5d327351'
-    'assessment-contract-set.schema.json' = 'fd223a75c163e89aaf59925ba4b083e575aa0367b39d3271f2f1ebc80fa7d2ec'
-    'protected-package-envelope.schema.json' = '24976ea517f92c7338c77c9c30ba5ede082ea07c5dfffc89cb6f00d377c5cc85'
-    'assessment-package-manifest.schema.json' = '03ce38534dff04fb2d4dac449d651c8d75b2518b58a588bbbdc8f3b59ff28e9a'
+    'assessment-record.schema.json' = 'a6291a7fdd0862deeb8cabd168a9467ea501141c69d7a9d22faa2b2a88f860ff'
+    'assessment-contract-set.schema.json' = '57fab36eeb2d547a68d967ebbf0c3ab7c6408f8d7f057a84e2aef0c040b5faf6'
+    'protected-package-envelope.schema.json' = '91aca87dd757c036e44baaf39a6d822d3df9bb3198c3a62a940af153fc4c8b2b'
+    'assessment-package-manifest.schema.json' = '361af135d9eefe9ba38a9a3466d8e9310db8eb426ee062d338e544dee6cd3bc1'
 }
 foreach ($name in $schemaPins.Keys) {
     $schemaText = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) "schemas/$name")).Replace("`r`n", "`n").Replace("`r", "`n")

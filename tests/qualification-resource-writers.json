@@ -1,8 +1,8 @@
 {
   "kind": "ControlledAssessmentClosedDiskWriterInventory",
   "version": "1.2.0",
-  "candidateSha256": "4a3930a020ba55f66ef708bce23394b776670436d406d1c78249d50320577ce0",
-  "harnessSha256": "dd3fe5970964ba084841fce7a1c4bbd97aa784cd598f3c80cd3fe81792c3b2d0",
+  "candidateSha256": "0bd3df61a848afb47ecf77e850efa5deb67270997d74006cf3a8b6c7155197d4",
+  "harnessSha256": "d8265b7ba0355b3a073a8c9b5fdb7fed0aaa1ea759e097ae33aa63ff3aab1495",
   "scope": "OrdinaryControlledAssessmentWpfViewingAndFinitePrivilegedFaultWitnesses",
   "writers": [
     "Write-RunRecoveryJournal",
@@ -23,7 +23,7 @@
     },
     {
       "path": "tests/SoftwareReportAssertions.ps1",
-      "sha256": "b226279db7cc6b85acb15b971bc0b8443ede77f902398c782bd1e14f2180a34e"
+      "sha256": "d6096e49b030145b7d9fd254beea5524d97e6b7db4ad30d13c24a3d20d494dd5"
     },
     {
       "path": "tests/TestHarness.ps1",
@@ -51,7 +51,7 @@
     },
     {
       "path": "tests/PlatformSourceAdapters.ps1",
-      "sha256": "9ce27ad690e86fad643ce5e090360789fa6baf47f54604e8e4774ed6f3a2e88f"
+      "sha256": "bf3397eec987f876f5d51b91148a6dc0fb4425f99f2bb6251017598c96a82738"
     },
     {
       "path": "tests/PolicySourceAdapters.ps1",
@@ -59,7 +59,7 @@
     },
     {
       "path": "tests/ReadinessSourceAdapters.ps1",
-      "sha256": "d07f05d1836e7919ea2b227b33cbc7c9eddd3bc701e92371f8e9a60273499caa"
+      "sha256": "841167ef57b9e8bd9376ecc0add6cca8408313bfbe32cd45ff17203ddcc3e927"
     },
     {
       "path": "tests/RemoteSourceAdapters.ps1",
@@ -75,7 +75,7 @@
     },
     {
       "path": "tests/SecuritySourceAdapters.ps1",
-      "sha256": "362bac97a219119b9e5f7e05daf8762ac5556d58dfca90e2f5963ebadc188b20"
+      "sha256": "afeeaa87d8ad3612b8aad4a61324b949919468a049bba547b4c5bc7523c3235e"
     },
     {
       "path": "tests/SoftwareSourceAdapters.ps1",

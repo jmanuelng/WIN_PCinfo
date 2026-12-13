@@ -77,12 +77,12 @@ Assert-Equal 4 @($userDenied.scopeStates | Where-Object state -eq 'Complete').Co
 
 $oversize = (Invoke-SoftwareInventoryCollection -Policy $policy `
     -ValidationScenario Oversize).payload
-Assert-Equal 64 @($oversize.entries | Where-Object `
+Assert-Equal 65 @($oversize.entries | Where-Object `
     scopeId -eq 'scope:software.registry.machine.64').Count `
-    'the sixty-fifth entry is excluded only after the explicit evidence ceiling'
-Assert-Equal 'Partial' @($oversize.scopeStates | Where-Object `
+    'the sixty-fifth registration is retained'
+Assert-Equal 'Complete' @($oversize.scopeStates | Where-Object `
     scopeId -eq 'scope:software.registry.machine.64')[0].state `
-    'bounded overflow is explicit rather than silent truncation'
+    'passing the obsolete row cap does not imply missing evidence'
 
 $malformed = New-SoftwareInventorySyntheticPayload -Scenario RegistryViews -Policy $policy
 $malformed.entries[0].displayName = 'x' * 600
@@ -120,16 +120,27 @@ foreach ($mutation in @(
         'source kind, scope, registration context, registry view, state, type, and identity must form one closed tuple'
 }
 
-$tooMany = New-SoftwareInventorySyntheticPayload -Scenario Empty -Policy $policy
-$tooMany.entries = @(foreach($index in 1..([int]$policy.collector.maximumTotalEntries + 1)){
+$many = New-SoftwareInventorySyntheticPayload -Scenario Empty -Policy $policy
+$many.entries = @(foreach($index in 1..260){
     New-SoftwareInventoryEntry -ScopeId 'scope:software.registry.machine.64' `
         -SourceKind Registry -RegistrationId "reg:total:$index" `
         -RegistrationContext Machine -RegistryView Registry64 `
         -InstallerState Registered -PackageType DesktopRegistration `
         -Architecture None
 })
-Assert-Equal $false (Test-SoftwareInventoryCollectorPayload -Payload $tooMany -Policy $policy) `
-    'the frozen aggregate entry ceiling keeps every admitted payload composable into the Assessment Contract'
+Assert-Equal $true (Test-SoftwareInventoryCollectorPayload -Payload $many -Policy $policy) 'one scope can exceed both historical row caps'
+$expanded=ConvertTo-SoftwareInventoryAttemptPayload $many $policy
+Assert-Equal 260 $expanded.entries.Count 'inventory keeps all valid rows'
+$small=$policy|ConvertTo-Json -Depth 30|ConvertFrom-Json -Depth 30
+$small.collector.projectedMaximumBytes=32000
+$partial=ConvertTo-SoftwareInventoryAttemptPayload $many $small
+Assert-Equal 'Partial' ($partial.scopeStates|Where-Object scopeId -eq 'scope:software.registry.machine.64').state 'actual exhaustion is explicit'
+Assert-Equal $true ($partial.entries.Count -gt 0 -and $partial.entries.Count -lt 260) 'budget exhaustion preserves earlier rows'
+Assert-Equal $true (Test-SoftwareInventoryCollectorPayload $partial $small) 'the retained prefix is valid'
+$many.entries[1].sourceKind='Invalid'
+$partial=ConvertTo-SoftwareInventoryAttemptPayload $many $policy
+Assert-Equal 259 $partial.entries.Count 'one bad entry cannot erase valid siblings'
+Assert-Equal 'Partial' ($partial.scopeStates|Where-Object scopeId -eq 'scope:software.registry.machine.64').state 'mixed source coverage supports recognition'
 
 $projection = New-SoftwareInventoryPublicProjection -CollectorResult (
     Invoke-SoftwareInventoryCollection -Policy $policy -ValidationScenario Unicode

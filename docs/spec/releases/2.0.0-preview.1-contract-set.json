@@ -10,11 +10,11 @@
     "software-recognition-annotations"
   ],
   "limits": {
-    "maximumDocumentUtf8Bytes": 2097152,
+    "maximumDocumentUtf8Bytes": 33554432,
     "maximumJsonDepth": 16,
     "maximumSafeInteger": 9007199254740991,
     "maximumStringUtf8Bytes": 1024,
-    "maximumArrayItems": 6144
+    "maximumArrayItems": 49152
   },
   "schemas": [
     {

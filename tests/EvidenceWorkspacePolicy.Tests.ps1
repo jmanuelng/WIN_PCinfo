@@ -16,7 +16,7 @@ Assert-Equal $true (Test-Json -Json $policyJson -SchemaFile $schemaPath) `
     'the release Evidence Workspace policy satisfies its closed schema'
 $policy = $policyJson | ConvertFrom-Json -Depth 30
 
-Assert-Equal 'win-pcinfo.evidence-workspace/1.0.0' $policy.policyId `
+Assert-Equal 'win-pcinfo.evidence-workspace/1.1.0' $policy.policyId `
     'workspace and recovery behavior have one release-owned identity'
 Assert-Equal $true $policy.workspace.newPerRun `
     'an assessment cannot reuse a prior evidence boundary'
@@ -30,6 +30,7 @@ Assert-Equal $true $policy.workspace.access.protectedDacl `
     'ambient inherited access is removed from the evidence boundary'
 Assert-Equal 'LocalApplicationData' $policy.workspace.safeAlternative.knownFolder `
     'unsafe destinations receive one local per-user alternative'
+Assert-Equal 33554432 $policy.maximumViewingArtifactBytes 'one verified viewing artifact can contain the full record'
 Assert-Equal 1048576 $policy.temporaryEvidence.maximumArtifactBytes `
     'one unprotected collector artifact has a release-owned byte ceiling'
 Assert-Equal 16 $policy.temporaryEvidence.maximumArtifactCount `

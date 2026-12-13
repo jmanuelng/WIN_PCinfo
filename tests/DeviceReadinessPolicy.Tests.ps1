@@ -64,6 +64,45 @@ if ($source -match '(?i)select\s+\*|Win32_OperatingSystem[^\r\n]+Caption|powercf
 }
 $collectorBytes = Get-SyntheticCollectorScriptBytes
 $collectorText = [System.Text.UTF8Encoding]::new($false, $true).GetString($collectorBytes)
+# Replay the exact compact child projection. The only CIM operation here is
+# the controlled function below. No product identifiers or provider reads.
+& {
+    $start = $collectorText.IndexOf('$activationAvailability = ''Available''')
+    $stop = $collectorText.IndexOf('$script:progressPipe.WriteByte(4)')
+    if ($start -lt 0 -or $stop -le $start) { throw 'Activation projection not found.' }
+    $projection = [scriptblock]::Create($collectorText.Substring($start, $stop - $start))
+    $tokens=$null; $errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseInput($collectorText,[ref]$tokens,[ref]$errors)
+    $access=$ast.Find({param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-DeviceSourceAccessState'
+    },$true)
+    . ([scriptblock]::Create($access.Extent.Text))
+    function Get-CimInstance {
+        param($ClassName, $Filter, $Property, $ErrorAction)
+        if ($ClassName -cne 'SoftwareLicensingProduct' -or $Property -cne 'LicenseStatus' -or
+            $Filter -cne "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" -or $ErrorAction -ne 'Stop') {
+            throw 'Unexpected projection'
+        }
+        foreach ($status in $case.rows) { [pscustomobject]@{LicenseStatus=$status} }
+        if ($case.state -eq 'Denied') { throw [UnauthorizedAccessException]::new('Synthetic denial') }
+    }
+    foreach ($case in @(
+        @{rows=(@(0)*512 + [uint32]1); state='Available'; status=1},
+        @{rows=(@(5)*128); state='Available'; status=5},
+        @{rows=@(0,$null); state='Available'; status=$null},
+        @{rows=@(); state='Available'; status=$null},
+        @{rows=@($null,1,0); state='Available'; status=1},
+        @{rows=@(1,0); state='Denied'; status=$null},
+        @{rows=@(0,7); state='Malformed'; status=$null},
+        @{rows=@('1'); state='Malformed'; status=$null}
+    )) {
+        . $projection
+        if ($activationAvailability -ne $case.state -or $activationStatus -ne $case.status) {
+            throw "Activation reduction failed for $($case.rows.Count) controlled rows. Received $activationAvailability / $activationStatus."
+        }
+    }
+}
+
 foreach ($prohibitedProjection in @('PartialProductKey', 'ProductKeyID', 'LicenseFamily')) {
     if ($collectorText.Contains($prohibitedProjection)) {
         throw "The executable collector projects prohibited licensing material: $prohibitedProjection"

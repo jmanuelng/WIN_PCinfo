@@ -38,7 +38,7 @@ function New-MaximumAdmittedNetworkTopologyPayload {
     # filling every free-text field with it exercises the serializer's maximum
     # escape expansion as well as every item/array/property framing allowance.
     $text={param([int]$length) ([string][char]1)*$length}
-    $maximum=[int]$Policy.collector.maximumItemsPerScope
+    $maximum=8 # Recheck the original maximum-escape fixture as a compatibility case.
     $items=0..($maximum-1)
     $states=@($Policy.localScopes|ForEach-Object {[pscustomobject][ordered]@{scopeId=$_.scopeId;state='NotAttempted';reasonCode='A'*128}})+
         @($Policy.networkDependentScopes|ForEach-Object {[pscustomobject][ordered]@{scopeId=$_.scopeId;state=$_.localOnlyState;reasonCode=$_.reasonCode}})
@@ -67,9 +67,16 @@ $maximumPayload=New-MaximumAdmittedNetworkTopologyPayload -Policy $policy
 $maximumPayloadJson=$maximumPayload|ConvertTo-Json -Compress -Depth 10
 $maximumPayloadBytes=[Text.UTF8Encoding]::new($false).GetByteCount($maximumPayloadJson)
 Write-Verbose "Maximum admitted Network Topology payload: $maximumPayloadBytes UTF-8 bytes."
-Assert-Equal $policy.collector.resultBoundDerivation.maximumAdmittedPayloadUtf8Bytes $maximumPayloadBytes `
-    'the release bound equals a closed maximum-item, maximum-string, maximum-escape JSON payload'
+Assert-Equal 160196 $maximumPayloadBytes `
+    'the historical eight-item maximum-escape fixture retains its exact wire size'
 
+$expanded=New-NetworkTopologySyntheticPayload -Scenario Empty -Policy $policy
+$expanded.routes=@(1..150 | ForEach-Object {
+    [pscustomobject]@{addressFamily='IPv4';destinationPrefix='0.0.0.0/0';nextHop='192.0.2.1';interfaceIndex=1;metric=$_}
+})
+Assert-Equal $true (Test-NetworkTopologyCollectorPayload $expanded $policy) 'a valid 150-route table survives admission'
+$copy=Copy-NetworkTopologyCollectorPayload $expanded $policy
+Assert-Equal 150 @($copy.routes).Count 'normalization retains every valid route'
 $maximum=[int]$policy.collector.resultMaximumUtf8Bytes
 $minimal=New-NetworkTopologySyntheticPayload -Scenario Empty -Policy $policy
 $minimalBytes=[Text.UTF8Encoding]::new($false).GetBytes(($minimal|ConvertTo-Json -Compress -Depth 10))

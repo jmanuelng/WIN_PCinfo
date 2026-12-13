@@ -4,7 +4,7 @@ This preview slice records bounded Windows software registrations after the oper
 
 ## What WIN-PCInfo reads
 
-The frozen operation is `observe-installed-software`. One supervised Microsoft Windows PowerShell 5.1 child runs as the verified, non-elevated Assessment User, offline, with five minutes of inactivity allowed between completed sources. Only new registry, MSI or MSIX source completions advance the timer. Each bounded in-process inventory rule receives five minutes to produce its single result. It can make one attempt, return at most 1 MiB, retain at most 64 registrations in each Evidence Scope, and retain at most 128 registrations across the complete attempt. The aggregate ceiling guarantees the normalized record and protected package remain composable.
+The frozen operation is `observe-installed-software`. One supervised Microsoft Windows PowerShell 5.1 child runs as the verified, non-elevated Assessment User, offline, with five minutes of inactivity allowed between completed sources. Only new registry, MSI or MSIX source completions advance the timer. Each bounded in-process inventory rule receives five minutes to produce its single result. The worker shares one 1 MiB transport budget across the sources and reserves 8 KiB for status and framing. The coordinator budgets 12 MiB for the expanded record, allowing 9,216 bytes per registration plus twice its serialized size. Exhaustion leaves earlier rows available and marks the affected source partial. Recognition evaluates batches of up to 128 registrations in stable order.
 
 The operation reads only three structured Windows source families:
 

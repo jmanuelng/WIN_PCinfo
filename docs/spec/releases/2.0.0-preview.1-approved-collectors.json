@@ -21,7 +21,7 @@
       "payload": {
         "kind": "EncodedReleaseSource",
         "encoding": "PowerShellEncodedCommandUtf16Le",
-        "sha256": "2248693f6fdc964dcb7270d37d5f522536ba68378ecc3404cb6dfc7c104ab044"
+        "sha256": "634735cc9795b37c5bbf5acc2c273c1193c56c0f54aa27bfc54058ea6435dee9"
       },
       "workingBoundary": {
         "kind": "ActivePowerShellHome",
@@ -74,7 +74,7 @@
       "payload": {
         "kind": "EncodedReleaseSource",
         "encoding": "PowerShellEncodedCommandUtf16Le",
-        "sha256": "2248693f6fdc964dcb7270d37d5f522536ba68378ecc3404cb6dfc7c104ab044"
+        "sha256": "634735cc9795b37c5bbf5acc2c273c1193c56c0f54aa27bfc54058ea6435dee9"
       },
       "workingBoundary": { "kind": "ActivePowerShellHome", "writesAllowed": false },
       "environment": {
@@ -126,7 +126,7 @@
       "payload": {
         "kind": "EncodedReleaseSource",
         "encoding": "PowerShellEncodedCommandUtf16Le",
-        "sha256": "2248693f6fdc964dcb7270d37d5f522536ba68378ecc3404cb6dfc7c104ab044"
+        "sha256": "634735cc9795b37c5bbf5acc2c273c1193c56c0f54aa27bfc54058ea6435dee9"
       },
       "workingBoundary": { "kind": "ActivePowerShellHome", "writesAllowed": false },
       "environment": {

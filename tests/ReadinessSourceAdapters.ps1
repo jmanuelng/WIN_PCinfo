@@ -40,7 +40,7 @@ function Get-CimInstance {
         Win32_Processor { [pscustomobject]@{ Name='Processeur العربية' } }
         Win32_OperatingSystem { [pscustomobject]@{ OperatingSystemSKU=48; BuildNumber=if($script:ReadinessCase -eq 'MalformedOutput'){'not-a-build'}else{'26100'} } }
         SoftwareLicensingProduct {
-            if ($script:ReadinessCase -eq 'Bounded') { foreach ($index in 1..17) { [pscustomobject]@{ LicenseStatus=0 } }; return }
+            if ($script:ReadinessCase -eq 'Bounded') { foreach ($index in 1..128) { [pscustomobject]@{ LicenseStatus=0 } }; [pscustomobject]@{LicenseStatus=[uint32]1}; return }
             if ($script:ReadinessCase -in @('NullLicense','Absent')) { [pscustomobject]@{ LicenseStatus=$null }; return }
             if ($script:ReadinessCase -eq 'MixedUnknownLicense') { [pscustomobject]@{LicenseStatus=0}; [pscustomobject]@{LicenseStatus=$null}; return }
             [pscustomobject]@{ LicenseStatus=1 }
@@ -149,10 +149,12 @@ function Assert-ReadinessSourceReport {
     }
     if ($Scenario -eq 'Bounded') {
         Assert-Equal $false $Html.Contains('No source-specific access limitation was recorded.') 'HTML must not deny recorded source constraints'
-        foreach ($kind in @('ACTIVATION','CHASSIS','BATTERY')) {
+        foreach ($kind in @('CHASSIS','BATTERY')) {
             Assert-Equal 1 @($Record.diagnostics | Where-Object reasonCode -eq "COLLECTION.$($kind)_OUTPUT_LIMIT_EXCEEDED").Count 'over-bound source cardinality must remain explicit'
         }
-        Assert-Equal 0 @($Record.observations | Where-Object { $_.fieldId -eq 'field:device.windows.activation-state' -or $_.fieldId -like 'field:device.battery.*' -or $_.fieldId -eq 'field:device.chassis.type-codes' }).Count 'truncated sources cannot pretend to be complete observations'
+        Assert-Equal 0 @($Record.observations | Where-Object { $_.fieldId -like 'field:device.battery.*' -or $_.fieldId -eq 'field:device.chassis.type-codes' }).Count 'truncated sources cannot pretend to be complete observations'
+        Assert-Equal 'Activated' @($Record.observations | Where-Object fieldId -eq 'field:device.windows.activation-state')[0].value 'a late licensed row reaches the protected record'
+        Assert-Equal 0 @($Record.diagnostics | Where-Object reasonCode -eq 'COLLECTION.ACTIVATION_OUTPUT_LIMIT_EXCEEDED').Count 'reducing statuses retains only one scalar'
     }
     if ($Scenario -in @('Unsupported','Malformed')) {
         $reason = if ($Scenario -eq 'Unsupported') {'COLLECTION.CHASSIS_SOURCE_UNSUPPORTED'} else {'COLLECTION.CHASSIS_PAYLOAD_MALFORMED'}

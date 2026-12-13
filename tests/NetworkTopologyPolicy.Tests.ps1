@@ -23,13 +23,8 @@ Assert-Equal 300000 $policy.collector.deadlineMilliseconds `
 Assert-Equal 'Utf8Json' $policy.collector.resultSerialization `
     'the release freezes the compact worker transport before collection'
 Assert-Equal 262144 $policy.collector.resultMaximumUtf8Bytes `
-    'the compact transport ceiling covers the closed worst-case payload and framing'
-$derivation=$policy.collector.resultBoundDerivation
-Assert-Equal $derivation.maximumAdmittedPayloadUtf8Bytes $derivation.computedWorstCaseUtf8Bytes `
-    'the release publishes the closed maximum-payload proof behind the compact transport bound'
-if([int]$derivation.computedWorstCaseUtf8Bytes -gt [int]$policy.collector.resultMaximumUtf8Bytes){
-    throw 'The frozen transport ceiling does not cover the computed worst case.'
-}
+    'the compact transport ceiling limits the complete serialized response'
+Assert-Equal 8388608 $policy.collector.projectedMaximumBytes 'network observations share a record budget'
 Assert-Equal 3 @($policy.networkDependentScopes |
     Where-Object deadlineMilliseconds -eq 5000).Count `
     'future network probes retain their separately frozen five-second bounds'

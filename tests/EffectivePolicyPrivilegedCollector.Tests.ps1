@@ -26,7 +26,7 @@ $plan=[pscustomobject][ordered]@{
     }
 }
 $digest=Get-ObjectDigest -Value $plan -ConvertToJsonCommand $convertToJsonCommand
-$workerSource=Get-PrivilegedCollectionWorkerSource
+$workerSource=(Get-PrivilegedCollectionWorkerSource).Replace("`r`n","`n").Replace("`r","`n")
 $reordered=New-EffectivePolicySyntheticPayload -Policy $policy -Scenario Workgroup
 [array]::Reverse($reordered.scopeStates)
 Assert-Equal $true (Test-EffectivePolicyCollectorPayload -Payload $reordered -Policy $policy) 'scope identity is independent of native source order'
@@ -80,7 +80,9 @@ foreach($fragment in @(
     'POLICY.RSOP_LINK_AMBIGUOUS','POLICY.RSOP_EVIDENCE_BOUND_EXCEEDED','Count -gt 8',
     'Test-PrivilegedCollectionSid $root.GetProperty(''assessmentUserSid'').GetString()',
     'WscGetSecurityProviderHealth(','ReadSecurityProviderHealth([uint32]$providerDefinition.providerValue)',
-    '[DllImport("Wscapi.dll")]','New-Object -ComObject ''WSCProductList''',
+    '[DllImport("Wscapi.dll")]','ReadSecurityProducts([uint32]$providerDefinition.providerValue)',
+    '17072F7B-9ABE-4A74-A261-1EB76B55107A','722A338C-6E8E-4E72-AC27-1417FB0C81C2',
+    '8C38232E-3A45-4A27-92B0-1A16A975F669','Marshal.ReleaseComObject(product)','Marshal.ReleaseComObject(list)',
     'Get-MpComputerStatus','Get-MpPreference',
     'Get-SecurityCommand Get-NetFirewallProfile','-PolicyStore ActiveStore',
     'AttackSurfaceReductionRules_Ids','AttackSurfaceReductionRules_Actions',
@@ -120,6 +122,121 @@ if($coordinatorSource -notmatch 'assessmentUserSid\s*=\s*\$AssessmentUserSid' -o
 }
 if($workerSource -match '(?i)gpresult|secedit|(?:^|[^A-Za-z])LGPO(?:\.exe)?(?:$|[^A-Za-z])|Get-GPO|auditpol(?:\.exe)?\s|net\.exe|PsExec'){
     throw 'The privileged policy source must not install tools or parse localized command output.'
+}
+
+# Run the production WSC reduction with a managed SDK-shaped source. The fake
+# replaces only COM activation/release. No Windows provider is queried.
+& {
+    $start=$workerSource.IndexOf('    [ComImport, Guid("17072F7B-9ABE-4A74-A261-1EB76B55107A")]')
+    $end=$workerSource.IndexOf('    public static string ReadSecurityProviderHealth(')
+    if ($start -lt 0 -or $end -le $start) { throw 'WSC source boundary changed.' }
+    $body=$workerSource.Substring($start,$end-$start).Replace('new WSCProductList()','new TestList()').Replace('Marshal.ReleaseComObject(','Release(')
+    if ($body.Contains('new WSCProductList') -or $body.Contains('Activator.') -or $body.Contains('DllImport')) {
+        throw 'Refuse an uncontrolled WSC source.'
+    }
+    $source=@'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class ControlledWsc
+{
+    private const uint WSC_SECURITY_PROVIDER_FIREWALL=1, WSC_SECURITY_PROVIDER_ANTIVIRUS=4;
+    public static int Released;
+    private static void Release(object item) { Released++; }
+    private class TestList : IWSCProductList, IWscProduct
+    {
+        uint category;
+        uint index;
+        public void Initialize(uint provider) { category = provider; }
+        public int get_Count() { return category == 4 ? 4 : 1; }
+        public IWscProduct get_Item(uint i) {
+            if (i == 2) throw new COMException();
+            index=i;
+            return this;
+        }
+        public string get_ProductName() {
+            return index == 1 ? new string('界', 100) : "Example " + index;
+        }
+    }
+'@
+    Add-Type -TypeDefinition ($source + "`n" + $body + '}')
+    $antivirus=[ControlledWsc]::ReadSecurityProducts(4)
+    Assert-Equal $true $antivirus.Incomplete 'an overlong UTF-8 name and unreadable item reduce coverage'
+    Assert-Equal 'Example 0|Example 3' ($antivirus.Names -join '|') 'preserve valid names on both sides of failures'
+    Assert-Equal 4 ([ControlledWsc]::Released) 'release three returned products and the antivirus list'
+    $firewall=[ControlledWsc]::ReadSecurityProducts(1)
+    Assert-Equal $false $firewall.Incomplete 'firewall evidence remains independent'
+    Assert-Equal 6 ([ControlledWsc]::Released) 'release the firewall product and list'
+}
+
+# Run the worker's own WDAC reducer and frame writer against controlled CiTool
+# JSON. Reserve the actual firmware, administrator and protocol bytes first.
+& {
+    $ast=[Management.Automation.Language.Parser]::ParseInput($workerSource,[ref]$null,[ref]$null)
+    foreach($name in 'Get-EffectivePolicyScopeIds','Complete-EffectivePolicyLayerStates','Set-EffectivePolicyScopeState',
+        'New-SyntheticFirmwareResult','New-SyntheticAdministratorResult','Limit-WdacResultFrame','Write-Frame','Get-PlatformFailureState'){
+        $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name}.GetNewClosure(),$false)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $from=$workerSource.IndexOf('    try {'+"`n"+'        if([Environment]::OSVersion.Version.Build -lt 22621)')
+    if ($from -lt 0) { throw 'The WDAC reducer start changed.' }
+    $to=$workerSource.IndexOf('    $groups=$result.policySettings',$from)
+    $reducer=[scriptblock]::Create($workerSource.Substring($from,$to-$from).Replace('[Environment]::OSVersion.Version.Build','26100'))
+    $from=$workerSource.IndexOf('    $resultBody = [ordered]@{')
+    $to=$workerSource.IndexOf('    if ($configuration.systemEnabled)',$from)
+    $emit=[scriptblock]::Create($workerSource.Substring($from,$to-$from))
+    $maximumBytes=(Get-PrivilegedCollectionPlanPolicy).channel.maximumMessageUtf8Bytes
+    $configuration=@{nonce='a'*64;planDigest='b'*64;firmwareScenario='Supported';administratorScenario='LocalPrincipal';effectivePolicyScenario='Live'}
+    $phaseId='phase:privileged:primary'; $assessmentUserSid='synthetic'
+    $tokenSource=@{Token=[Threading.CancellationToken]::None}
+    function Read-CiToolJson {
+        if($case -eq 'Malformed'){return '{"Policies":[{"IsEnforced":"enabled"}]}'}
+        $n=if($case -eq 'Nine'){9}else{1000}
+        '{"Policies":[' + ((@('{"IsEnforced":true,"IsSystemPolicy":false,"IsSignedPolicy":true}')*$n) -join ',') + ']}'
+    }
+    function Get-LiveEffectivePolicyResult {
+        $result=New-EffectivePolicySyntheticPayload -Policy $policy -Scenario Workgroup | ConvertTo-Json -Depth 12 | ConvertFrom-Json -AsHashtable
+        $result.scopeStates=@(foreach($id in Get-EffectivePolicyScopeIds){$result.scopeStates|Where-Object scopeId -eq $id})
+        . $reducer
+        Complete-EffectivePolicyLayerStates $result
+    }
+    foreach($case in 'Nine','Large','Malformed'){
+        $pipe=[IO.MemoryStream]::new()
+        try {
+            . $emit
+            $reader=[IO.BinaryReader]::new($pipe)
+            $pipe.Position=0
+            foreach($step in 1..3){
+                $size=$reader.ReadInt32()
+                Assert-Equal $true ($size -le $maximumBytes) 'every actual worker frame stays within the release limit'
+                $frame=[Text.Encoding]::UTF8.GetString($reader.ReadBytes($size)) | ConvertFrom-Json -Depth 12
+            }
+            Assert-Equal 'Complete' $frame.firmwareTpm.firmwareState 'firmware survives a full inventory'
+            Assert-Equal 2 $frame.administratorExposure.directMembers.Count 'administrator rows survive a full inventory'
+            $payload=$frame.effectivePolicy
+            Assert-Equal $true (Test-EffectivePolicyCollectorPayload -Payload $payload -Policy $policy) 'policy admission matches frame sizing'
+            $scope=$payload.scopeStates[44]
+            switch($case){
+                Nine {
+                    Assert-Equal 9 $payload.wdacPolicies.Count 'all nine policies survive'
+                    Assert-Equal 'POLICY.WDAC_DEPLOYMENT_CHANNEL_UNKNOWN' $scope.reasonCode 'a full result does not prove the deployment channel'
+                }
+                Large {
+                    Assert-Equal $true ($payload.wdacPolicies.Count -gt 9) 'the full byte budget is available to the inventory'
+                    Assert-Equal 'POLICY.WDAC_FRAME_LIMIT_CHANNEL_UNKNOWN' $scope.reasonCode 'an incomplete result discloses the frame limit'
+                    $resultBody.effectivePolicy.wdacPolicies=@()
+                    $available=[Text.Encoding]::UTF8.GetByteCount(($resultBody|ConvertTo-Json -Depth 5 -Compress))+1
+                    $resultBody.effectivePolicy.wdacPolicies=$payload.wdacPolicies
+                    $small=Limit-WdacResultFrame -Body $resultBody -MaximumBytes $available | ConvertFrom-Json -Depth 12
+                    Assert-Equal 'Constrained' $small.effectivePolicy.scopeStates[44].state 'no remaining row space cannot imply zero policies'
+                    Assert-Equal 0 $small.effectivePolicy.wdacPolicies.Count 'never send a partial row'
+                    $payload.wdacPolicies+=@($payload.wdacPolicies[0])
+                    Assert-Equal $true ([Text.Encoding]::UTF8.GetByteCount(($frame|ConvertTo-Json -Depth 5 -Compress)) -gt $maximumBytes) 'one more policy would exceed the complete frame'
+                }
+                Malformed {Assert-Equal 'Malformed' $scope.state 'invalid CiTool data cannot imply absence'}
+            }
+        } finally {$pipe.Dispose()}
+    }
 }
 
 foreach($scenario in @($policy.validationScenarios|Where-Object {$_ -ne 'DeniedSystem'})){

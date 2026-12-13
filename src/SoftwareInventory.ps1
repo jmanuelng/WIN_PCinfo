@@ -40,7 +40,8 @@ function Get-SoftwareInventoryPolicy {
         @($policy.registryViews).Count -ne 2 -or
         @($policy.registrationContexts).Count -ne 2 -or
         @($policy.sourceCatalog).Count -ne 3 -or
-        [int]$policy.collector.maximumTotalEntries -ne 128 -or
+        [int]$policy.collector.resultMaximumUtf8Bytes -ne 1048576 -or
+        [int]$policy.collector.projectedMaximumBytes -ne 12582912 -or
         @($policy.scopes).Count -ne 8 -or
         @($policy.rules).Count -ne 3 -or
         @($policy.validationScenarios).Count -ne 16) {
@@ -502,11 +503,10 @@ function Test-SoftwareInventoryCollectorPayload {
     foreach ($entry in @($Payload.entries)) {
         if (-not (Test-SoftwareInventoryEntry -Entry $entry -Policy $Policy)) { return $false }
     }
-    foreach ($scopeId in @($Policy.scopes.scopeId)) {
-        if (@($Payload.entries | Where-Object scopeId -eq $scopeId).Count -gt
-            [int]$Policy.collector.maximumEntriesPerScope) { return $false }
-    }
-    if (@($Payload.entries).Count -gt [int]$Policy.collector.maximumTotalEntries) { return $false }
+    # Charge each registration for its subject, provenance, fields and
+    # annotation as well as the actual UTF-8 content. No per-source quota.
+    $wire=[Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $Payload.entries -Depth 8 -Compress))
+    if (9216L * @($Payload.entries).Count + 2L * $wire -gt [long]$Policy.collector.projectedMaximumBytes) { return $false }
     if (-not $verifiedTuple -and (@($Payload.entries).Count -gt 0 -or
         @($Payload.scopeStates | Where-Object state -eq 'Complete').Count -gt 0)) { return $false }
     $true
@@ -529,6 +529,7 @@ function ConvertTo-SoftwareInventoryAttemptPayload {
     )
     $entries = [Collections.Generic.List[object]]::new()
     $counts = @{}
+    $remaining = [long]$Policy.collector.projectedMaximumBytes - 4
     foreach ($entry in @($Payload.entries)) {
         $scopeId = [string]$entry.scopeId
         $scope = @($scopeStates | Where-Object scopeId -eq $scopeId)[0]
@@ -539,14 +540,13 @@ function ConvertTo-SoftwareInventoryAttemptPayload {
             continue
         }
         if (-not $counts.ContainsKey($scopeId)) { $counts[$scopeId] = 0 }
-        if ($counts[$scopeId] -ge [int]$Policy.collector.maximumEntriesPerScope) {
-            $scope.state = 'Partial'; $scope.reasonCode = 'SOFTWARE.EVIDENCE_BOUND_EXCEEDED'
-            continue
-        }
-        if ($entries.Count -ge [int]$Policy.collector.maximumTotalEntries) {
+        if ($scope.state -notin 'Complete','Partial','Malformed') { continue }
+        $cost = 9216L + 2L * (1 + [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $entry -Depth 6 -Compress)))
+        if ($cost -gt $remaining) {
             $scope.state = 'Partial'; $scope.reasonCode = 'SOFTWARE.TOTAL_EVIDENCE_BOUND_EXCEEDED'
             continue
         }
+        $remaining -= $cost
         $counts[$scopeId]++
         $entryParameters = @{
             ScopeId=[string]$entry.scopeId; SourceKind=[string]$entry.sourceKind
@@ -560,6 +560,12 @@ function ConvertTo-SoftwareInventoryAttemptPayload {
             PackageType=[string]$entry.packageType; Architecture=[string]$entry.architecture
         }
         $entries.Add((New-SoftwareInventoryEntry @entryParameters))
+    }
+    foreach ($scope in $scopeStates) {
+        # A rejected row must not orphan its valid siblings at recognition.
+        if ($scope.state -eq 'Malformed' -and $counts[[string]$scope.scopeId] -gt 0) {
+            $scope.state='Partial'
+        }
     }
     [pscustomobject][ordered]@{
         assessmentUserContextVerified = [bool]$Payload.assessmentUserContextVerified
@@ -664,19 +670,19 @@ function Failure-State([Exception]$exception){
 }
 function Add-Entry($entries,$counts,$entry,[int]$maximum,$scopes){
     $scopeId=[string]$entry.scopeId
-    if(-not $counts.ContainsKey($scopeId)){$counts[$scopeId]=0}
-    if($counts[$scopeId] -ge $maximum){
-        Set-Scope $scopes $scopeId 'Partial' 'SOFTWARE.EVIDENCE_BOUND_EXCEEDED';return
-    }
-    if($entries.Count -ge $maximumTotal){
+    # Preserve room for all eight source dispositions even after exhaustion.
+    $bytes=1+[Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $entry -Depth 6 -Compress))
+    if($bytes -gt $counts.remaining){
         Set-Scope $scopes $scopeId 'Partial' 'SOFTWARE.TOTAL_EVIDENCE_BOUND_EXCEEDED';return
     }
-    $counts[$scopeId]++;$entries.Add($entry)
+    $counts.remaining-=$bytes
+    $entries.Add($entry)
 }
 function Text-Or-Null($value){if($value -is [string]){[string]$value}else{$null}}
 $expectedSid=[string]$env:WINPCINFO_SOFTWARE_ASSESSMENT_SID
-$maximum=[int]$env:WINPCINFO_SOFTWARE_MAXIMUM
-$maximumTotal=[int]$env:WINPCINFO_SOFTWARE_MAXIMUM_TOTAL
+$resultBytes=[int]$env:WINPCINFO_SOFTWARE_RESULT_BYTES
+# Native MSI enumeration is bounded by the minimum projected cost of a row.
+$maximum=[int][Math]::Ceiling([long]$env:WINPCINFO_SOFTWARE_PROJECTED_BYTES / 9216.0)
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $principal=[Security.Principal.WindowsPrincipal]::new($identity)
 $actualSid=[string]$identity.User.Value
@@ -692,7 +698,7 @@ $scopeIds=@(
     'scope:software.msix.assessment-user','scope:software.msix.machine'
 )
 $scopes=@($scopeIds|ForEach-Object {New-Scope $_})
-$entries=[Collections.Generic.List[object]]::new();$counts=@{}
+$entries=[Collections.Generic.List[object]]::new();$counts=@{remaining=$resultBytes-8192}
 $completedSources=0
 $uninstallKey='SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
 foreach($context in @('Machine','AssessmentUser')){
@@ -895,8 +901,8 @@ function Invoke-BoundedSoftwareInventorySnapshot {
     )
     $environment['SystemRoot'] = $windowsDirectory
     $environment['WINPCINFO_SOFTWARE_ASSESSMENT_SID'] = $AssessmentUserSid
-    $environment['WINPCINFO_SOFTWARE_MAXIMUM'] = [string]$collector.maximumEntriesPerScope
-    $environment['WINPCINFO_SOFTWARE_MAXIMUM_TOTAL'] = [string]$collector.maximumTotalEntries
+    $environment['WINPCINFO_SOFTWARE_RESULT_BYTES'] = [string]$collector.resultMaximumUtf8Bytes
+    $environment['WINPCINFO_SOFTWARE_PROJECTED_BYTES'] = [string]$collector.projectedMaximumBytes
     $environment['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
     $environment['POWERSHELL_UPDATECHECK'] = 'Off'
     $environment['POWERSHELL_DIAGNOSTICS_OPTOUT'] = '1'

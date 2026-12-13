@@ -33,11 +33,11 @@ function Expand-SoftwareReportText {
 }
 
 function Assert-SoftwareReportEvidence {
-    param($Record,[string]$Html)
+    param($Record,[string]$Html,[int]$ExpectedCount=128)
     $expandedHtml = Expand-SoftwareReportText -Html $Html
-    Assert-Equal 128 @($Record.subjects|Where-Object kind -eq Application).Count 'all registrations survive protected reopening'
+    Assert-Equal $ExpectedCount @($Record.subjects|Where-Object kind -eq Application).Count 'all registrations survive protected reopening'
     Assert-Equal 8 @($Record.coverage|Where-Object { $_.scopeId -like 'scope:software.*' -and $_.state -eq 'Complete' }).Count 'all software source scopes remain Complete'
-    Assert-Equal 128 @($Record.softwareRecognition|Where-Object outcome -eq Unrecognized).Count 'recognition remains conservative for every registration'
+    Assert-Equal $ExpectedCount @($Record.softwareRecognition|Where-Object outcome -eq Unrecognized).Count 'recognition remains conservative for every registration'
     $software=[regex]::Match($expandedHtml,'(?s)<summary>Restricted installed-software evidence</summary>(.*?)</details>').Groups[1].Value
     $rows=@(foreach($table in [regex]::Matches($software,'(?s)<table><caption>(.*?)</caption>.*?<tbody>(.*?)</table>')){
         $prefix=[regex]::Match($table.Groups[1].Value,'Field prefix: ([^ ]+)').Groups[1].Value
@@ -54,7 +54,7 @@ function Assert-SoftwareReportEvidence {
             [pscustomobject]@{identity=$cells[0];values=$values}
         }
     })
-    Assert-Equal 128 $rows.Count 'the report keeps one separate row per registration, including duplicate values'
+    Assert-Equal $ExpectedCount $rows.Count 'the report keeps one separate row per registration, including duplicate values'
     foreach($subject in @($Record.subjects|Where-Object kind -eq Application)){
         $observations=@($Record.observations|Where-Object { $_.subjectId -eq $subject.subjectId -and $_.fieldId -ne 'field:software.msix.package-full-name' })
         $identity=[string]$observations[0].value

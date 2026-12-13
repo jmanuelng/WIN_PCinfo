@@ -18,7 +18,7 @@ $cases=@(
     @{file='duplicates';scenario='Duplicates';count=3;registry=2;msi=1;msix=0;machine='Complete';user='Complete';machineFinding='NeedsAttention';userFinding='Informational'},
     @{file='arbitrary-versions';scenario='ArbitraryVersions';count=2;registry=2;msi=0;msix=0;machine='Complete';user='Complete';machineFinding='NeedsAttention';userFinding='NeedsAttention'},
     @{file='malformed';scenario='Malformed';count=0;registry=0;msi=0;msix=0;machine='Partial';user='Complete';machineFinding='Indeterminate';userFinding='Informational'},
-    @{file='oversize';scenario='Oversize';count=64;registry=64;msi=0;msix=0;machine='Partial';user='Complete';machineFinding='Indeterminate';userFinding='Informational'},
+    @{file='oversize';scenario='Oversize';count=65;registry=65;msi=0;msix=0;machine='Complete';user='Complete';machineFinding='NeedsAttention';userFinding='Informational'},
     @{file='aggregate-maximum';scenario='AggregateMaximum';count=128;registry=64;msi=32;msix=32;machine='Complete';user='Complete';machineFinding='NeedsAttention';userFinding='NeedsAttention'},
     @{file='denied-all-users';scenario='DeniedAllUsers';count=0;registry=0;msi=0;msix=0;machine='Denied';user='Complete';machineFinding='Indeterminate';userFinding='Informational'},
     @{file='denied-user';scenario='DeniedUser';count=0;registry=0;msi=0;msix=0;machine='Complete';user='Denied';machineFinding='Informational';userFinding='Indeterminate'},

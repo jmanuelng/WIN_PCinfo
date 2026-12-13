@@ -30,7 +30,20 @@ function Get-ProtectedPackagePolicy {
         throw 'The Protected Package policy failed its embedded digest check.'
     }
     $json = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
-    & (Get-ProtectedPackageJsonCommands).ConvertFromJsonCommand -InputObject $json -Depth 30
+    $policy = & (Get-ProtectedPackageJsonCommands).ConvertFromJsonCommand -InputObject $json -Depth 30
+    if ($policy.policyId -cne 'win-pcinfo.protected-package/1.3.0' -or
+        $policy.envelope.maximumPlaintextBytes -ne 49MB -or
+        $policy.innerPackage.maximumArchiveBytes -ne 49MB -or
+        $policy.envelope.contentEncryption.chunkPlaintextBytes -ne 16384 -or
+        $policy.envelope.maximumHeaderUtf8Bytes -ne 8192 -or
+        @($policy.innerPackage.artifacts).Count -ne 2 -or
+        $policy.innerPackage.artifacts[0].relativePath -cne 'assessment-record.json' -or
+        $policy.innerPackage.artifacts[0].maximumBytes -ne 32MB -or
+        $policy.innerPackage.artifacts[1].relativePath -cne 'assessment-report.html' -or
+        $policy.innerPackage.artifacts[1].maximumBytes -ne 16MB) {
+        throw 'Unexpected protected package version or capacity.'
+    }
+    $policy
 }
 
 function Get-ProtectedPackageJsonCommands {
@@ -402,18 +415,20 @@ function Read-ProtectedPackageZipEntry {
     if ($Entry.Length -lt 0 -or $Entry.Length -gt $MaximumBytes) {
         throw 'An inner-package entry exceeded its declared evidence bound.'
     }
-    $input = $Entry.Open()
-    $output = [System.IO.MemoryStream]::new()
+    # A forged ZIP length cannot grow an unbounded output stream. Return the
+    # exact clearable array and erase it on any failed read or disposal.
+    $bytes = [byte[]]::new([int]$Entry.Length)
     try {
-        $input.CopyTo($output)
-        if ($output.Length -gt $MaximumBytes) { throw 'An inner-package entry expanded beyond its bound.' }
-        # Preserve one owned clearable array instead of pipeline-enumerated
-        # boxed bytes, whose later byte[] cast would clear only a copy.
-        ,$output.ToArray()
+        $input = $Entry.Open()
+        try {
+            $input.ReadExactly($bytes, 0, $bytes.Length)
+            if ($input.ReadByte() -ne -1) { throw 'An inner-package entry expanded beyond its bound.' }
+        } finally { $input.Dispose() }
+        ,$bytes
     }
-    finally {
-        [System.Security.Cryptography.CryptographicOperations]::ZeroMemory($output.GetBuffer())
-        $input.Dispose(); $output.Dispose()
+    catch {
+        [System.Security.Cryptography.CryptographicOperations]::ZeroMemory($bytes)
+        throw
     }
 }
 
@@ -421,13 +436,15 @@ function Get-AssessmentArtifactLimit {
     param([string]$PackagePolicy, $Definition)
     # Select the limit before decompressing a historical entry. Neither a
     # forged manifest length nor the current policy can enlarge older formats.
-    if ($PackagePolicy -eq 'win-pcinfo.protected-package/1.0.0') {
-        if ($Definition.relativePath -eq 'assessment-record.json') { return 524288 }
-        return 262144
+    $record = $Definition.relativePath -ceq 'assessment-record.json'
+    if (-not $record -and $Definition.relativePath -cne 'assessment-report.html') { throw 'Unknown package artifact.' }
+    switch -CaseSensitive ($PackagePolicy) {
+        'win-pcinfo.protected-package/1.0.0' { if ($record) { return 512KB }; return 256KB }
+        'win-pcinfo.protected-package/1.1.0' { if ($record) { return 2MB }; return 256KB }
+        'win-pcinfo.protected-package/1.2.0' { if ($record) { return 2MB }; return 1MB }
+        'win-pcinfo.protected-package/1.3.0' { if ($record) { return 32MB }; return 16MB }
+        default { throw 'Unknown package policy.' }
     }
-    if ($PackagePolicy -eq 'win-pcinfo.protected-package/1.1.0' -and
-        $Definition.relativePath -eq 'assessment-report.html') { return 262144 }
-    [int]$Definition.maximumBytes
 }
 
 function Test-AssessmentPackageManifest {
@@ -442,7 +459,7 @@ function Test-AssessmentPackageManifest {
     if ((@($Manifest.PSObject.Properties.Name | Sort-Object) -join '|') -ne ($expectedTop -join '|') -or
         $Manifest.kind -ne 'win-pcinfo.assessment-package-manifest' -or
         $Manifest.contractVersion -ne '1.0.0' -or $Manifest.productRelease -ne $policy.release -or
-        $Manifest.packagePolicy -notin @('win-pcinfo.protected-package/1.0.0','win-pcinfo.protected-package/1.1.0',$policy.policyId) -or
+        $Manifest.packagePolicy -cnotin @('win-pcinfo.protected-package/1.0.0','win-pcinfo.protected-package/1.1.0','win-pcinfo.protected-package/1.2.0',$policy.policyId) -or
         $Manifest.manifestContract -ne $policy.innerPackage.manifestContract -or
         $Manifest.assessmentContractSet -notin @('1.0.0','1.1.0','1.2.0','1.3.0','1.4.0','1.5.0','1.6.0','1.7.0','1.8.0','1.9.0','1.10.0','1.11.0','1.12.0','1.13.0','1.14.0') -or
         $Manifest.completeness -notin @($policy.manifest.completenessStates)) { return $false }
@@ -508,14 +525,25 @@ function Read-DeterministicAssessmentPackage {
             }
             $manifest = & (Get-ProtectedPackageJsonCommands).ConvertFromJsonCommand `
                 -InputObject $manifestJson -Depth 20
-            if($manifest.packagePolicy -eq 'win-pcinfo.protected-package/1.0.0' -and
-                $Bytes.Length -gt 1048576){
-                throw 'The historical inner package exceeded its frozen release bound.'
+            # The authenticated plaintext is exactly this ZIP. Only its
+            # manifest identifies the old policy. Apply that ceiling before
+            # expanding either evidence entry, even if both sizes look valid.
+            $archiveLimit = switch -CaseSensitive ($manifest.packagePolicy) {
+                'win-pcinfo.protected-package/1.0.0' { 1MB }
+                'win-pcinfo.protected-package/1.1.0' { 2621440 }
+                'win-pcinfo.protected-package/1.2.0' { 2621440 }
+                'win-pcinfo.protected-package/1.3.0' { $policy.innerPackage.maximumArchiveBytes }
+                default { throw 'Unknown package policy.' }
             }
+            if ($Bytes.Length -gt $archiveLimit) { throw 'The historical inner package exceeded its frozen release bound.' }
             foreach ($definition in @($policy.innerPackage.artifacts)) {
                 $entry = $entries | Where-Object FullName -ceq $definition.relativePath
-                $artifacts[[string] $definition.relativePath] = Read-ProtectedPackageZipEntry `
-                    -Entry $entry -MaximumBytes (Get-AssessmentArtifactLimit $manifest.packagePolicy $definition)
+                $limit = Get-AssessmentArtifactLimit $manifest.packagePolicy $definition
+                $declared = @($manifest.contents | Where-Object relativePath -ceq $definition.relativePath)
+                if ($declared.Count -ne 1 -or $entry.Length -ne $declared[0].byteLength -or $entry.Length -gt $limit) {
+                    throw 'Invalid artifact length.'
+                }
+                $artifacts[[string] $definition.relativePath] = Read-ProtectedPackageZipEntry -Entry $entry -MaximumBytes $limit
             }
             if (-not (Test-AssessmentPackageManifest -Manifest $manifest -Artifacts $artifacts) -or
                 -not (Test-ProtectedPackageAssessmentRecord `
@@ -783,7 +811,12 @@ function Read-ProtectedEvidencePackage {
         $policy = Get-ProtectedPackagePolicy
         $fullPath = [System.IO.Path]::GetFullPath($LiteralPath)
         $fileInfo = [System.IO.FileInfo]::new($fullPath)
-        if (-not $fileInfo.Exists -or $fileInfo.Length -gt 3145728) { return $integrityFailure }
+        # The fixed prefix is magic plus header length. Each frame stores
+        # three Int32 values, a 12-byte nonce and a 16-byte authentication tag.
+        $capacity = [long]$policy.envelope.maximumPlaintextBytes
+        $frames = [Math]::Ceiling($capacity / $policy.envelope.contentEncryption.chunkPlaintextBytes)
+        $outerLimit = 12 + $policy.envelope.maximumHeaderUtf8Bytes + $capacity + 40 * $frames
+        if (-not $fileInfo.Exists -or $fileInfo.Length -gt $outerLimit) { return $integrityFailure }
         $stream = [System.IO.File]::Open($fullPath, [System.IO.FileMode]::Open,
             [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
         $reader = [System.IO.BinaryReader]::new($stream, [System.Text.UTF8Encoding]::new($false, $true), $true)
@@ -791,6 +824,8 @@ function Read-ProtectedEvidencePackage {
             $parsedHeader = Read-ProtectedPackageEnvelopeHeader -Reader $reader
             $header = $parsedHeader.header
             [byte[]] $headerBytes = $parsedHeader.headerBytes
+            $expectedLength = 12 + $headerBytes.Length + [long]$header.plaintextLength + 40 * $header.chunkCount
+            if ($stream.Length -ne $expectedLength -or $stream.Length -gt $outerLimit) { return $integrityFailure }
             [byte[]] $prefix = [System.Convert]::FromBase64String([string] $header.noncePrefix)
             [byte[]] $wrappedKey = [System.Convert]::FromBase64String([string] $header.protectedContentKey)
             if ($SyntheticProtectionContext -ne 'None') {
@@ -1208,7 +1243,7 @@ function New-SyntheticInvalidManifestInnerPackage {
             }
         }
         finally {$zip.Dispose()}
-        $memory.ToArray()
+        ,$memory.ToArray()
     }
     finally {$memory.Dispose()}
 }
@@ -1245,8 +1280,8 @@ function Invoke-ProtectedPackageFixture {
             [byte[]]$recordBytes=New-SyntheticProtectedPackageRecordBytes
             [byte[]]$reportBytes=if($scenario -eq 'MaximumSize'){
                 $value=[byte[]]::new((Get-ProtectedPackagePolicy).innerPackage.artifacts[1].maximumBytes)
-                for($byteIndex=0;$byteIndex-lt$value.Length;$byteIndex++){$value[$byteIndex]=0x78}
-                $value
+                [Array]::Fill[byte]($value,[byte]0x78)
+                ,$value
             }else{[System.Text.UTF8Encoding]::new($false).GetBytes('<!doctype html><title>Synthetic package report</title>')}
             $artifacts=[ordered]@{'assessment-record.json'=$recordBytes;'assessment-report.html'=$reportBytes}
             if($scenario -in @('InterruptedWrite','DiskExhaustion')){

@@ -905,7 +905,7 @@ function Test-AssessmentStructuralSchema {
 
     $identity = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
         [Text.Encoding]::UTF8.GetBytes($CanonicalSchema))).ToLowerInvariant()
-    if ($identity -cne 'c550ad7fcb86bb6d476f4da18c431b1c432f833ab5bbe34bfb5d4f1e5d327351') {
+    if ($identity -cne 'a6291a7fdd0862deeb8cabd168a9467ea501141c69d7a9d22faa2b2a88f860ff') {
         throw 'Unqualified canonical schema shape.'
     }
     Initialize-ContractLexicalSafetyType
@@ -930,7 +930,11 @@ function Test-AssessmentStructuralSchema {
                     -Schema $schemas[$name] -TestJsonCommand $TestJsonCommand)) { return $false }
                 $seen++
                 $batch = $null
-                [GC]::Collect(2, [GCCollectionMode]::Aggressive, $true, $true)
+                # A full heap compaction per 64 facts repeatedly moves the entire
+                # live record. Keep schema checks at 64 and reclaim in groups.
+                if (($seen % 8) -eq 0 -or [GC]::GetTotalMemory($false) -ge 256MB) {
+                    [GC]::Collect(2, [GCCollectionMode]::Aggressive, $true, $true)
+                }
             }
             if ($seen -ne $expected) { throw 'Incomplete structural validation.' }
         }

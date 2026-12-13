@@ -197,6 +197,17 @@ if ($SoftwareReportScenario) {
 function Invoke-SoftwareInventoryCollection { param($Policy, [switch]$Live, $AssessmentUserSid)
     $result=Invoke-ControlledSoftwareInventoryCollection -Policy $Policy -ValidationScenario AggregateMaximum
     Set-SoftwareReportTestValues -Entries $result.payload.entries -Scenario '__REPORT_CASE__'
+    if ('__REPORT_CASE__' -eq 'EscapedOverflow') {
+        # Cross the former row and HTML ceilings in a single ordinary run.
+        $result.payload.entries += @(foreach ($n in 1..132) {
+            New-SoftwareInventoryEntry -ScopeId 'scope:software.registry.machine.64' `
+                -SourceKind Registry -RegistrationId "reg:expanded:$n" -DisplayName ('Product '+('&'*460)+$n) `
+                -Publisher ('Publisher '+('<'*460)+$n) -Version ('>'*202+[string]$n) `
+                -RegistrationContext Machine -RegistryView Registry64 -InstallerState Registered `
+                -PackageType DesktopRegistration -Architecture None
+        })
+        $result.payload=ConvertTo-SoftwareInventoryAttemptPayload $result.payload $Policy
+    }
     $result
 }
 '@.Replace('__REPORT_CASE__',$SoftwareReportScenario)
@@ -800,15 +811,6 @@ if ($RequireQualityBudgets) {
         Write-Output "PASS: $QualificationPlanFault reaches $expected with zero envelopes, no SYSTEM/package and verified cleanup."
         return
     }
-    if ($SoftwareReportScenario -eq 'EscapedOverflow') {
-        Assert-Equal 'IntegrityFailed' $terminal.outcome 'escaped report overflow refuses without false success'
-        Assert-Equal 50 $session.ExitCode 'escaped report overflow retains the integrity-failure exit code'
-        Assert-Equal $true $terminal.collectionStarted 'escaped overflow reaches the real assessment flow'
-        Assert-Equal 'DEVICE_READINESS.REPORT_FAILED' $terminal.reasonCode 'rendered output bound remains enforced'
-        Assert-Equal $true $terminal.cleanup.verified 'overflow verifies owned cleanup'
-        Assert-Equal '' $session.Transport.State.PackagePath 'overflow exposes no unverified package'
-        return
-    }
     if ($DeclinePreparation) {
         Assert-Equal 'NotStarted' $terminal.outcome 'declined preparation starts no assessment'
         Assert-Equal $false $terminal.collectionStarted 'declined preparation executes no local collector'
@@ -996,7 +998,13 @@ if ($RequireQualityBudgets) {
         $recommendationIndex++
     }
     if ($SoftwareReportScenario) {
-        Assert-SoftwareReportEvidence -Record $record -Html $html
+        $expectedRegistrations=if ($SoftwareReportScenario -eq 'EscapedOverflow') {260} else {128}
+        if ($expectedRegistrations -eq 260) {
+            Write-Output "Expanded record $($opened.artifacts['assessment-record.json'].Length) bytes and HTML $($opened.artifacts['assessment-report.html'].Length) bytes"
+            Assert-Equal $true ($opened.artifacts['assessment-report.html'].Length -gt 1MB) 'expanded report crosses the former export ceiling'
+            Assert-Equal $true ($opened.artifacts['assessment-record.json'].Length -gt 2MB) 'expanded record crosses the former package ceiling'
+        }
+        Assert-SoftwareReportEvidence -Record $record -Html $html -ExpectedCount $expectedRegistrations
         $exportBoundary=New-EvidenceWorkspaceValidationBoundary -ValidationRootPath (
             Join-Path ([IO.Path]::GetTempPath()) ('winpcinfo-software-export-'+[guid]::NewGuid().ToString('N')))
         try {
@@ -1004,7 +1012,7 @@ if ($RequireQualityBudgets) {
             $export=Export-RestrictedAssessmentReport -PackagePath $session.Transport.State.PackagePath `
                 -OutputPath $exportPath -WarningAcknowledgment 'I UNDERSTAND THIS IS RESTRICTED DIAGNOSTIC EVIDENCE'
             Assert-Equal 'Exported' $export.state 'maximum software report deliberately exports after verified reopening'
-            Assert-SoftwareReportEvidence -Record $record -Html ([IO.File]::ReadAllText($exportPath))
+            Assert-SoftwareReportEvidence -Record $record -Html ([IO.File]::ReadAllText($exportPath)) -ExpectedCount $expectedRegistrations
         }
         finally { if(-not (Remove-EvidenceWorkspaceValidationBoundary $exportBoundary)){throw 'Software export test cleanup failed.'} }
         Write-Output "Software report $SoftwareReportScenario bytes: $($opened.artifacts['assessment-report.html'].Length)"
