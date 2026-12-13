@@ -194,6 +194,7 @@ function Write-SystemFrame {
 
 $deadline = [System.Threading.CancellationTokenSource]::new([int] $configuration.deadlineMilliseconds)
 $pipe = $null
+$proof = $null
 try {
     # The Job handle is created by the administrator coordinator before any
     # activation. The fixed worker joins it before connecting or receiving the
@@ -239,6 +240,18 @@ try {
         executionContext = if ($isLocalSystem) { 'LocalSystem' } else { 'Synthetic' }
         localSystemSidVerified = $isLocalSystem
         treeControl = 'CoordinatorOwnedJobObject'
+    }
+    # Send the run binding before the hello. Only the authenticated activation
+    # broker can receive this identification-only connection. No plan crosses it.
+    if ($configuration.PSObject.Properties['brokerProcessId'] -and $configuration.brokerProcessId -gt 0) {
+        $proof=[IO.Pipes.NamedPipeClientStream]::new('.',($configuration.pipe+'-proof'),
+            [IO.Pipes.PipeDirection]::Out,[IO.Pipes.PipeOptions]::Asynchronous,
+            [Security.Principal.TokenImpersonationLevel]::Identification)
+        $null=$proof.ConnectAsync($deadline.Token).GetAwaiter().GetResult()
+        if ([WinPCInfo.SystemCollectionWorker.KernelTrust]::GetServerProcessId($proof) -ne $configuration.brokerProcessId) {
+            throw 'Unexpected worker verification server.'
+        }
+        Write-SystemFrame -Stream $proof -Json $configuration.nonce -MaximumBytes 128 -Token $deadline.Token
     }
     Write-SystemFrame -Stream $pipe -Json ($hello | ConvertTo-Json -Compress -Depth 5) `
         -MaximumBytes ([int] $configuration.maximumBytes) -Token $deadline.Token
@@ -728,6 +741,7 @@ try {
         -MaximumBytes ([int] $configuration.maximumBytes) -Token ([System.Threading.CancellationToken]::None)
 }
 finally {
+    if ($null -ne $proof) { $proof.Dispose() }
     if ($null -ne $pipe) { $pipe.Dispose() }
     $deadline.Dispose()
 }
@@ -1257,6 +1271,7 @@ function Get-SystemCollectionFailureDisposition {
 
 function Invoke-SystemActivationWorker {
     param($Stream, $Configuration, [string]$InitiatingSid, [Threading.CancellationToken]$Token)
+    $proof=$null; $proofPin=$null; $proofWorker=$null
     $activation=$null; $syntheticWorker=$null; $taskName=''; $cleanup=$null
     $cleanupUnverified=$false
     $activationAuthorized=$false; $failureReason='None'
@@ -1270,11 +1285,11 @@ function Invoke-SystemActivationWorker {
             if ($names.Count -ne 2 -or @($names|Sort-Object -Unique).Count -ne 2 -or
                 $root.GetProperty('kind').GetString() -cne 'ActivateSystemPlan') { throw 'Invalid SYSTEM activation frame.' }
             $properties=@($root.GetProperty('configuration').EnumerateObject() | ForEach-Object Name)
-            if ($properties.Count -ne 11 -or @($properties|Sort-Object -Unique).Count -ne 11) { throw 'Invalid SYSTEM activation parameters.' }
+            if ($properties.Count -ne 12 -or @($properties|Sort-Object -Unique).Count -ne 12) { throw 'Invalid SYSTEM activation parameters.' }
         } finally { $document.Dispose() }
         $request=$json|ConvertFrom-Json -Depth 5
         $settings=$request.configuration
-        foreach ($field in @('maximumBytes','deadlineMilliseconds','coordinatorProcessId')) {
+        foreach ($field in @('maximumBytes','deadlineMilliseconds','coordinatorProcessId','brokerProcessId')) {
             if ($settings.$field -isnot [int] -and $settings.$field -isnot [long]) { throw 'SYSTEM activation requires typed integers.' }
         }
         $source=(Get-SystemCollectionWorkerSource).Replace("`r`n","`n").Replace("`r","`n")
@@ -1284,7 +1299,7 @@ function Invoke-SystemActivationWorker {
             $settings.jobName -cne ('Global\WINPCInfo-SystemCollection-v1-'+$settings.nonce.Substring(0,32)) -or
             $settings.maximumBytes -isnot [long] -and $settings.maximumBytes -isnot [int] -or
             $settings.maximumBytes -ne 8192 -or $settings.deadlineMilliseconds -le 0 -or $settings.deadlineMilliseconds -gt 300000 -or
-            $settings.coordinatorProcessId -ne $Configuration.coordinatorProcessId -or
+            $settings.coordinatorProcessId -ne $Configuration.coordinatorProcessId -or $settings.brokerProcessId -ne $PID -or
             $settings.executableSha256 -cne $Configuration.executableSha256 -or
             $settings.workerPayloadSha256 -cne $sourceDigest -or
             $settings.planDigest -cne $Configuration.systemPlanDigest -or
@@ -1301,6 +1316,13 @@ function Invoke-SystemActivationWorker {
         $encodedWorker=ConvertTo-PrivilegedCollectionEncodedCommand -Source $launchSource
         $executable=Join-Path $PSHOME 'pwsh.exe'
         $activationSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Initialize-CollectionPeerNativeType
+        $security=[IO.Pipes.PipeSecurity]::new()
+        $security.SetSecurityDescriptorSddlForm("D:P(A;;GA;;;$activationSid)(A;;GA;;;SY)")
+        $proof=[IO.Pipes.NamedPipeServerStreamAcl]::Create(($settings.pipe+'-proof'),[IO.Pipes.PipeDirection]::In,
+            1,[IO.Pipes.PipeTransmissionMode]::Byte,[IO.Pipes.PipeOptions]::Asynchronous,256,256,
+            $security,[IO.HandleInheritability]::None,[IO.Pipes.PipeAccessRights]0)
+        $connection=$proof.WaitForConnectionAsync($Token)
         Write-Frame -Stream $Stream -Json (@{kind='SystemActivationReady';activationSid=$activationSid}|ConvertTo-Json -Compress) -MaximumBytes 16384 -Token $Token
         # The initiating coordinator must durably record intent before a task
         # can be registered. Neither its journal nor package path crosses IPC.
@@ -1322,7 +1344,34 @@ function Invoke-SystemActivationWorker {
             $workerId=0
         }
         Write-Frame -Stream $Stream -Json (@{kind='SystemActivated';workerProcessId=$workerId}|ConvertTo-Json -Compress) -MaximumBytes 16384 -Token $Token
-        if ((Read-Frame -Stream $Stream -MaximumBytes 16384 -Token $Token) -cne '{"kind":"ReleaseSystemPlan"}') { throw 'Invalid SYSTEM release frame.' }
+        $next=Read-Frame -Stream $Stream -MaximumBytes 16384 -Token $Token
+        if ($next -ceq '{"kind":"VerifySystemPeer"}') {
+            # Only the kernel supplies a PID. The request accepts no target, path or handle.
+            # The worker already flushed this one bounded frame before its main hello.
+            $receipt=[Threading.CancellationTokenSource]::CreateLinkedTokenSource($Token)
+            try {
+                $receipt.CancelAfter(2000)
+                $null=$connection.WaitAsync($receipt.Token).GetAwaiter().GetResult()
+                if ((Read-Frame -Stream $proof -MaximumBytes 128 -Token $receipt.Token) -cne $settings.nonce) {
+                    throw 'Wrong SYSTEM proof.'
+                }
+                $proofWorker=Get-SystemCollectionPinnedPeer -Server $proof -ExpectedExecutable $executable `
+                    -ExpectedDigest $settings.executableSha256 -ExpectedProcessId $workerId `
+                    -ExpectedSid $(if ($Configuration.validationFixture) { $activationSid } else { 'S-1-5-18' }) `
+                    -IdentityHandle ([ref]$proofPin)
+                $reply=@{kind='SystemPeerVerified';workerProcessId=$proofWorker.Id;nonce=$settings.nonce;planDigest=$settings.planDigest}
+            }
+            catch {
+                $errorCode=0
+                $native=$_.Exception.GetBaseException()
+                if ($native -is [ComponentModel.Win32Exception]) { $errorCode=$native.NativeErrorCode }
+                $reply=@{kind='SystemPeerRejected';step=[string]$_.Exception.Data['SystemPeerStep'];code=$errorCode}
+            }
+            finally { $receipt.Dispose() }
+            Write-Frame -Stream $Stream -Json ($reply|ConvertTo-Json -Compress) -MaximumBytes 16384 -Token $Token
+            $next=Read-Frame -Stream $Stream -MaximumBytes 16384 -Token $Token
+        }
+        if ($next -cne '{"kind":"ReleaseSystemPlan"}') { throw 'Invalid SYSTEM release frame.' }
     }
     catch {
         $cleanupUnverified=$_.Exception.Data.Contains('SystemTaskCleanupUnverified')
@@ -1331,6 +1380,7 @@ function Invoke-SystemActivationWorker {
             else { 'ActivationFailed' }
     }
     finally {
+        if ($null -ne $proof) { $proof.Dispose() }
         if ($null -ne $syntheticWorker) {
             if (-not $syntheticWorker.HasExited) { $syntheticWorker.Kill($true) }
             $absent=$syntheticWorker.WaitForExit(2000); $syntheticWorker.Dispose()
@@ -1338,6 +1388,14 @@ function Invoke-SystemActivationWorker {
         } elseif ($null -eq $activation) {
             $cleanup=[pscustomobject]@{Absent=$true}
         } else { $cleanup=Remove-SystemCollectionTransientTask -Activation $activation -TaskName $taskName -MaximumMilliseconds 3000 }
+        if ($null -ne $proofPin) {
+            try {
+                if (-not [WinPCInfo.PrivilegedCollectionPlan.PipePeer]::ConfirmExit($proofPin,$proofWorker.Id)) {
+                    $cleanupUnverified=$true
+                }
+            } catch { $cleanupUnverified=$true }
+            finally { $proofPin.Dispose(); $proofWorker.Dispose() }
+        }
         if (-not $cleanup.Absent -and $failureReason -eq 'None') {
             $failureReason=if (-not $cleanup.EngineProcessAbsent) { 'Engine' }
                 elseif (-not $cleanup.InstanceAbsent) { 'Instance' } else { 'Registration' }
@@ -1803,6 +1861,18 @@ function Get-SystemCollectionWorkerPeer {
         [Parameter(Mandatory)] [string] $ExpectedSid,
         [Parameter(Mandatory)] [ref] $IdentityHandle,
         [int] $ExpectedProcessId = 0)
+    Get-SystemCollectionPinnedPeer @PSBoundParameters
+}
+
+# Both paths pin the pipe client through cleanup. In the brokered path the
+# coordinator separately checks its own Job against this same pinned PID.
+function Get-SystemCollectionPinnedPeer {
+    param([Parameter(Mandatory)] $Server, $OwnedJob,
+        [Parameter(Mandatory)] [string] $ExpectedExecutable,
+        [Parameter(Mandatory)] [string] $ExpectedDigest,
+        [Parameter(Mandatory)] [string] $ExpectedSid,
+        [Parameter(Mandatory)] [ref] $IdentityHandle,
+        [int] $ExpectedProcessId = 0)
     $heldIdentity=$null
     $process=$null
     $step='PeerPipe'
@@ -1817,7 +1887,7 @@ function Get-SystemCollectionWorkerPeer {
         $step='PeerProcess'
         $process=[Diagnostics.Process]::GetProcessById($clientId)
         $step='PeerJob'
-        if (-not $OwnedJob.ContainsProcess($clientId)) { throw 'The SYSTEM pipe peer is outside the owned worker Job.' }
+        if ($null -ne $OwnedJob -and -not $OwnedJob.ContainsProcess($clientId)) { throw 'The SYSTEM pipe peer is outside the owned worker Job.' }
         $step='PeerToken'
         $sid=[WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetIdentificationSid($Server)
         $step='PeerSid'
@@ -1848,6 +1918,31 @@ function Get-SystemCollectionWorkerPeer {
         if ($null -ne $process) { $process.Dispose() }
         if ($null -ne $heldIdentity) { $heldIdentity.Dispose() }
     }
+}
+
+function Assert-SystemPeerProof {
+    param([string]$Json, [string]$Nonce, [string]$PlanDigest, [int]$ClientId)
+    $document=[Text.Json.JsonDocument]::Parse($Json)
+    try {
+        $root=$document.RootElement
+        $kind=$root.GetProperty('kind').GetString()
+        if ($kind -ceq 'SystemPeerRejected') {
+            $step=$root.GetProperty('step').GetString()
+            $errorCode=$root.GetProperty('code').GetInt32()
+            $failure=[ComponentModel.Win32Exception]::new($errorCode,'SYSTEM verification rejected.')
+            if ($step -cin @('PeerPipe','PeerPid','PeerOpen','PeerProcess','PeerToken','PeerIdentify','PeerSid','PeerImage','PeerPath','PeerDigest')) {
+                $failure.Data['SystemPeerStep']=$step
+            }
+            throw $failure
+        }
+        if ($kind -cne 'SystemPeerVerified' -or @($root.EnumerateObject()).Count -ne 4 -or
+            $root.GetProperty('nonce').GetString() -cne $Nonce -or
+            $root.GetProperty('planDigest').GetString() -cne $PlanDigest -or
+            $ClientId -le 0 -or $root.GetProperty('workerProcessId').GetInt32() -ne $ClientId) {
+            throw 'SYSTEM verification does not match the run and worker.'
+        }
+    }
+    finally { $document.Dispose() }
 }
 
 function Invoke-SystemCollectionPlan {
@@ -2018,6 +2113,9 @@ function Invoke-SystemCollectionPlan {
             }
             else { [int] $policy.deadlines.operationMaximumMilliseconds })
             coordinatorProcessId = $PID
+            brokerProcessId = $(if ($PrivilegeChannel -is [Collections.IDictionary] -and $PrivilegeChannel.Contains('BrokerId')) {
+                [int]$PrivilegeChannel.BrokerId
+            } else { 0 })
             executableSha256 = $executableDigest
             workerPayloadSha256 = $workerDigest
             planDigest = $PlanDigest
@@ -2078,7 +2176,6 @@ function Invoke-SystemCollectionPlan {
                 ($validationFixture -and $activated.workerProcessId -le 0) -or
                 (-not $validationFixture -and $activated.workerProcessId -ne 0)) { throw 'Invalid SYSTEM process identity.' }
             $expectedWorkerId=[int]$activated.workerProcessId
-            if ($expectedWorkerId -gt 0) { $worker=[Diagnostics.Process]::GetProcessById($expectedWorkerId) }
         }
         elseif ($validationFixture) {
             $worker = [System.Diagnostics.Process]::Start($startInfo)
@@ -2114,12 +2211,25 @@ function Invoke-SystemCollectionPlan {
         # Identification is based on the last frame read, and never trusts the
         # hello's own SID or Job claims as the source of kernel authority.
         $verificationStep = 'Peer'
-        $admittedWorker=Get-SystemCollectionWorkerPeer -Server $server -OwnedJob $ownedJob `
-            -ExpectedExecutable $approvedExecutable -ExpectedDigest $executableDigest `
-            -ExpectedSid $(if ($validationFixture) { $initiatingSid } else { 'S-1-5-18' }) `
-            -ExpectedProcessId $expectedWorkerId -IdentityHandle ([ref]$workerIdentityHandle)
-        if ($null -ne $worker) { $worker.Dispose() }
-        $worker=$admittedWorker
+        if ($null -ne $PrivilegeChannel) {
+            if (($expectedWorkerId -gt 0 -and $clientProcessId -ne $expectedWorkerId) -or
+                -not $ownedJob.ContainsProcess($clientProcessId)) { throw 'Unexpected SYSTEM Job peer.' }
+            Write-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -Json '{"kind":"VerifySystemPeer"}' `
+                -MaximumBytes 16384 -CancellationToken $deadline.Token
+            $proofJson=Read-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -MaximumBytes 16384 -CancellationToken $deadline.Token
+            Assert-SystemPeerProof -Json $proofJson -Nonce $nonce -PlanDigest $PlanDigest -ClientId $clientProcessId
+            if (-not $ownedJob.ContainsProcess($clientProcessId) -or
+                [WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetClientProcessId($server) -ne $clientProcessId) {
+                throw 'The verified SYSTEM peer left the owned Job.'
+            }
+        } else {
+            $admittedWorker=Get-SystemCollectionWorkerPeer -Server $server -OwnedJob $ownedJob `
+                -ExpectedExecutable $approvedExecutable -ExpectedDigest $executableDigest `
+                -ExpectedSid $(if ($validationFixture) { $initiatingSid } else { 'S-1-5-18' }) `
+                -ExpectedProcessId $expectedWorkerId -IdentityHandle ([ref]$workerIdentityHandle)
+            if ($null -ne $worker) { $worker.Dispose() }
+            $worker=$admittedWorker
+        }
         $peerVerified = $true
         $deadline.Token.ThrowIfCancellationRequested()
         $operationLimit = if ($null -ne $scenario.operationDeadlineMilliseconds) {
@@ -2365,6 +2475,12 @@ function Invoke-SystemCollectionPlan {
         if ($failureStage -eq 'RESULT_READ' -and $null -ne $worker) {
             try { $workerExited = $worker.HasExited -or $worker.WaitForExit(100) } catch {}
         }
+        elseif ($failureStage -eq 'RESULT_READ' -and $peerVerified -and $null -ne $PrivilegeChannel -and
+            $_.Exception.GetBaseException() -is [IO.EndOfStreamException]) {
+            # The broker owns the root handle. An empty Job after authenticated
+            # EOF also requires the broker's exact exit proof during release.
+            $workerExited=Wait-PrivilegedCollectionOwnedTreeAbsent -OwnedJob $ownedJob -WorkerRoot $null -MaximumMilliseconds 100
+        }
         $disposition = Get-SystemCollectionFailureDisposition `
             -FailureStage $failureStage -Exception $_.Exception -WorkerExited $workerExited `
             -WorkerLossExpected ([bool] $scenario.workerLossExpected)
@@ -2455,7 +2571,7 @@ function Invoke-SystemCollectionPlan {
                             }
                             break
                         }
-                        if ($released.kind -cnotin @('SystemActivationReady','SystemActivated')) { break }
+                        if ($released.kind -cnotin @('SystemActivationReady','SystemActivated','SystemPeerVerified','SystemPeerRejected')) { break }
                     }
                 }
             } catch {

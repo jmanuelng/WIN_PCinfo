@@ -41,7 +41,8 @@ function Get-SystemActivationBrokerSource {
     $names = @('Get-SystemCollectionWorkerSource','New-SystemCollectionTaskDefinition',
         'Start-SystemCollectionTransientTask','Get-SystemCollectionOwnedTaskInstances',
         'Test-SystemCollectionProcessIdsAbsent','Remove-SystemCollectionTransientTask',
-        'Test-SystemTaskNotFound','Invoke-SystemActivationWorker')
+        'Test-SystemTaskNotFound','Get-SystemCollectionSha256','Get-SystemCollectionPinnedPeer',
+        'Invoke-SystemActivationWorker')
     $tokens=$null; $errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'SystemCollectionPlan.ps1'),[ref]$tokens,[ref]$errors)
     if ($errors.Count) { throw 'The release SYSTEM activation source is invalid.' }
@@ -55,7 +56,8 @@ function Get-SystemActivationBrokerSource {
     }
     $encoderAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'PrivilegedCollectionPlan.ps1'),[ref]$tokens,[ref]$errors)
     $encoder=$encoderAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'ConvertTo-PrivilegedCollectionEncodedCommand'},$false)
-    ($parts + $encoder.Extent.Text.Replace("`r`n","`n").Replace("`r","`n")) -join "`n"
+    $peer=$encoderAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Initialize-CollectionPeerNativeType'},$false)
+    ($parts + $peer.Extent.Text.Replace("`r`n","`n").Replace("`r","`n") + $encoder.Extent.Text.Replace("`r`n","`n").Replace("`r","`n")) -join "`n"
 }
 
 function Get-PrivilegedCollectionPlanSha256 {
@@ -2520,7 +2522,7 @@ finally {
         '__POLICY_USER_CONTEXT_SOURCE__', (Get-PolicyUserContextSource))
 }
 
-function Initialize-PrivilegedCollectionPlanNativeType {
+function Initialize-CollectionPeerNativeType {
     if ('WinPCInfo.PrivilegedCollectionPlan.PipePeer' -as [type]) { return }
 
     # Named-pipe ACLs decide who may open the channel, but they do not tell the
@@ -2631,6 +2633,20 @@ namespace WinPCInfo.PrivilegedCollectionPlan
         }
     }
 
+}
+'@
+}
+
+function Initialize-PrivilegedCollectionPlanNativeType {
+    Initialize-CollectionPeerNativeType
+    if ('WinPCInfo.PrivilegedCollectionPlan.OwnedJob' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace WinPCInfo.PrivilegedCollectionPlan
+{
     public sealed class OwnedJob : IDisposable
     {
         private const uint JOB_OBJECT_TERMINATE = 0x0008;
@@ -3757,7 +3773,7 @@ finally { $pipe.Dispose() }
             $deadline.CancelAfter($systemMilliseconds)
             $workerStep = 'WorkerSystem'
             if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }
-            $privilegeChannel=@{Stream=$server; Activated=$false}
+            $privilegeChannel=@{Stream=$server; Activated=$false; BrokerId=[int]$worker.Id}
             $privateSystemResult=Invoke-SystemCollectionPlan -Plan $SystemPlanResult.Plan -PlanDigest $SystemPlanResult.Digest `
                 -ValidationScenario $SystemValidationScenario -CancellationToken $deadline.Token -PrivilegeChannel $privilegeChannel
             if (-not $privilegeChannel.Activated) {

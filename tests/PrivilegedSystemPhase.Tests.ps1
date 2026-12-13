@@ -35,6 +35,48 @@ Assert-Equal $true $result.PrivateSystemResult.cleanup.verified 'SYSTEM worker a
 Assert-Equal $true $result.cleanup.verified 'administrator worker and channel absence is verified'
 Assert-Equal 'Synthetic' $result.PrivateSystemResult.collectorResult.Envelope.executionContext 'controlled workers never claim LocalSystem authority'
 Assert-Equal 'protector:synthetic-initiator' $result.identity.localPackageProtector 'SYSTEM activation cannot transfer package ownership'
+& {
+    # Standard Windows accounts may not query a SYSTEM process even with limited rights.
+    $attempt=@{opened=$false}
+    function Get-SystemCollectionWorkerPeer {
+        $attempt.opened=$true
+        throw [ComponentModel.Win32Exception]::new(5,'Synthetic process access denied')
+    }
+    $phase=Invoke-PrivilegedCollectionPlan -PreparationPlan $plan -PlanDigest $digest `
+        -AssessmentUserContext 'subject:synthetic-user:primary' -LocalPackageProtector 'protector:synthetic-initiator' `
+        -ValidationScenario AcceptedElevation -SystemPlanResult $systemPlan -SystemValidationScenario SyntheticSuccess
+    Assert-Equal $false $attempt.opened 'the coordinator never opens the brokered SYSTEM process'
+    Assert-Equal 'Completed' $phase.PrivateSystemResult.state 'the broker verifies the worker before collection'
+    Assert-Equal $true $phase.PrivateSystemResult.cleanup.verified 'broker-held identity is released'
+}
+& {
+    $readFrame=${function:Read-BoundedCollectionChannelFrame}
+    $writeFrame=${function:Write-BoundedCollectionChannelFrame}
+    $observed=@{proof=$false;request=$false}
+    function Read-BoundedCollectionChannelFrame {
+        param($Stream,$MaximumBytes,$CancellationToken)
+        $json=& $readFrame @PSBoundParameters
+        if ($json.Contains('"SystemPeerVerified"')) {
+            $observed.proof=$true
+            $reply=$json|ConvertFrom-Json
+            $reply.workerProcessId++
+            return ($reply|ConvertTo-Json -Compress)
+        }
+        $json
+    }
+    function Write-BoundedCollectionChannelFrame {
+        param($Stream,$Json,$MaximumBytes,$CancellationToken)
+        if ($Json.Contains('"ExecuteSystemPlan"')) { $observed.request=$true }
+        & $writeFrame @PSBoundParameters
+    }
+    $phase=Invoke-PrivilegedCollectionPlan -PreparationPlan $plan -PlanDigest $digest `
+        -AssessmentUserContext 'subject:synthetic-user:primary' -LocalPackageProtector 'protector:synthetic-initiator' `
+        -ValidationScenario AcceptedElevation -SystemPlanResult $systemPlan -SystemValidationScenario SyntheticSuccess
+    Assert-Equal $true $observed.proof 'the administrator verified the real synthetic child'
+    Assert-Equal $false $observed.request 'a substituted proof cannot authorize collection'
+    Assert-Equal $true $phase.PrivateSystemResult.runIntegrityCompromised 'the wrong peer is fatal'
+    Assert-Equal $true $phase.PrivateSystemResult.cleanup.verified 'the rejected peer still exits under broker observation'
+}
 foreach ($case in @(
     @{Privilege='AlreadyElevated'; System='SyntheticSuccess'; Uac=0; State='Completed'},
     @{Privilege='AlternateAdministrator'; System='SyntheticSuccess'; Uac=1; State='Completed'},

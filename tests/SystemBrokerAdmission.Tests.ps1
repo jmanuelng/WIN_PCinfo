@@ -15,21 +15,40 @@ foreach ($name in @('Read-ExactBytes','Read-Frame','Write-Frame')) {
     $function=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name}.GetNewClosure(),$false)
     . ([scriptblock]::Create($function.Extent.Text))
 }
+foreach ($json in @(
+    '{"kind":"SystemPeerVerified","workerProcessId":42,"nonce":"other","planDigest":"plan"}',
+    '{"kind":"SystemPeerVerified","workerProcessId":42,"nonce":"run","planDigest":"other"}',
+    '{"kind":"SystemPeerVerified","workerProcessId":"42","nonce":"run","planDigest":"plan"}',
+    '{"kind":"SystemPeerVerified","workerProcessId":42,"nonce":"run","planDigest":"plan","extra":true}',
+    '{"kind":"SystemPeerRejected","step":"PeerOpen","code":5}'
+)) {
+    $rejected=$false
+    try { Assert-SystemPeerProof -Json $json -Nonce 'run' -PlanDigest 'plan' -ClientId 42 }
+    catch {
+        $rejected=$true
+        if ($json.Contains('PeerOpen')) {
+            Assert-Equal 'PeerOpen' $_.Exception.Data['SystemPeerStep'] 'preserve the bounded rejection stage'
+            Assert-Equal 5 $_.Exception.NativeErrorCode 'preserve the numeric Windows error'
+        }
+    }
+    Assert-Equal $true $rejected 'a stale, refused or malformed proof fails closed'
+}
 $nonce='a'*64
 $settings=[ordered]@{
     nonce=$nonce;pipe=('WINPCInfo-SystemCollection-v1-'+$nonce.Substring(0,32))
     jobName=('Global\WINPCInfo-SystemCollection-v1-'+$nonce.Substring(0,32));maximumBytes=8192
-    deadlineMilliseconds=5000;coordinatorProcessId=$PID;executableSha256=('b'*64)
+    deadlineMilliseconds=5000;coordinatorProcessId=$PID;brokerProcessId=$PID;executableSha256=('b'*64)
     workerPayloadSha256=(Get-SystemCollectionSha256 -Bytes ([Text.Encoding]::UTF8.GetBytes((Get-SystemCollectionWorkerSource))))
     planDigest=('c'*64);validationFixture=$true;workerFault=''
 }
 $configuration=[pscustomobject]@{coordinatorProcessId=$PID;executableSha256=('b'*64);systemPlanDigest=('c'*64);validationFixture=$true}
-foreach ($case in @('UnknownOperation','OwnershipTransfer','UntypedDeadline','WrongPlan','Expired')) {
+foreach ($case in @('UnknownOperation','OwnershipTransfer','UntypedDeadline','WrongPlan','WrongBroker','Expired')) {
     $request=[ordered]@{kind='ActivateSystemPlan';configuration=($settings|ConvertTo-Json|ConvertFrom-Json)}
     switch ($case) {
         UnknownOperation { $request.kind='ExecuteCommand' }
         OwnershipTransfer { $request.configuration|Add-Member -NotePropertyName localPackageProtector -NotePropertyValue 'protector:alternate' }
         UntypedDeadline { $request.configuration.deadlineMilliseconds='5000' }
+        WrongBroker { $request.configuration.brokerProcessId++ }
         WrongPlan { $request.configuration.planDigest='d'*64 }
     }
     $stream=[IO.MemoryStream]::new(); $deadline=[Threading.CancellationTokenSource]::new(2000)

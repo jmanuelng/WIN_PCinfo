@@ -300,7 +300,7 @@
     "executableFileName": "pwsh.exe",
     "signerCommonName": "Microsoft Corporation",
     "payloadKind": "EncodedReleaseSource",
-    "payloadSha256": "a4fddabbedc1efcd79e1e351bad4c1363dcdd84e143bb3733192c0e7b079bc02"
+    "payloadSha256": "4352f6d2e7075ab85b7480e761453ceb20017db98e320d04168c7a5d37ba7811"
   },
   "channel": {
     "pipeNamePrefix": "WINPCInfo-SystemCollection-v1-",
