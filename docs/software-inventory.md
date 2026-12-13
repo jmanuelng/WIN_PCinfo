@@ -18,6 +18,10 @@ The Windows PowerShell 5.1 process is the existing, release-declared source depe
 
 These interfaces and their relevant behavior are documented by Microsoft in [Registry Redirector](https://learn.microsoft.com/windows/win32/winprog64/registry-redirector), [MsiEnumProductsExW](https://learn.microsoft.com/windows/win32/api/msi/nf-msi-msienumproductsexw), [MsiGetProductInfoExW](https://learn.microsoft.com/windows/win32/api/msi/nf-msi-msigetproductinfoexw), and [PackageManager](https://learn.microsoft.com/uwp/api/windows.management.deployment.packagemanager).
 
+## When software guidance takes too long
+
+A late rule result is discarded. Its finding becomes `Indeterminate` with reason `FINDING.SOFTWARE_RULE_TIMED_OUT`. Applications flags the limitation and keeps the verified registrations and source coverage. Other rules can still evaluate their own evidence. Excess input or an invalid result stops processing with a separate support code.
+
 ## What it never does
 
 The v2 collector never invokes `Win32_Product`, `Get-WmiObject`, or a Windows Installer consistency/repair action. It never installs, uninstalls, prompts, downloads, self-elevates, loads another user profile, opens package content, scans arbitrary files, hashes binaries, reads installation paths, collects product/license keys, contacts a network service, or changes Windows state.

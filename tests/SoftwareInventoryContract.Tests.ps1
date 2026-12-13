@@ -80,6 +80,25 @@ $maximumRecord=New-NetworkReadyRecord
 $maximumCollector=Invoke-SoftwareInventoryCollection -Policy $softwarePolicy -ValidationScenario AggregateMaximum
 $maximumRecord=Add-SoftwareInventoryEvidenceRecord -Record $maximumRecord `
     -CollectorResult $maximumCollector -Policy $softwarePolicy
+# Introduce a delay on a single machine observation after source validation.
+# Restore the same value before serialization and verify the protected result.
+$delayedRecord = $maximumRecord | ConvertTo-Json -Depth 60 | ConvertFrom-Json -Depth 60 -DateKind String
+$acceptedInput = Test-CanonicalRecord $delayedRecord
+$first = $delayedRecord.observations | Where-Object fieldId -like 'field:software.*' | Select-Object -First 1
+Assert-Equal 'ObservedValue' $first.valueState 'first machine observation supplies a value'
+$first | Add-Member -Force -MemberType ScriptProperty -Name valueState -Value {
+    Start-Sleep -Milliseconds 150
+    'ObservedValue'
+}
+$delayedRecord = Complete-ValidatedSoftwareInventoryAssessmentRecord $delayedRecord $softwarePolicy $acceptedInput
+$first | Add-Member -Force -NotePropertyName valueState -NotePropertyValue 'ObservedValue'
+$machine = $delayedRecord.findings | Where-Object ruleId -eq 'rule:software.machine-inventory/1.0.0'
+$user = $delayedRecord.findings | Where-Object ruleId -eq 'rule:software.assessment-user-inventory/1.0.0'
+Assert-Equal 'Indeterminate' $machine.outcome 'a slow evaluation cannot invent a conclusion'
+Assert-Equal 'FINDING.SOFTWARE_RULE_TIMED_OUT' $machine.reasonCode 'the software limitation is explicit'
+Assert-Equal 'NeedsAttention' $user.outcome 'the other rule still evaluates independently'
+Assert-Equal 'CONTRACT.ACCEPTED' (Test-CanonicalRecord $delayedRecord).reasonCode 'late guidance leaves a valid record'
+
 $maximumRecord=Complete-ValidatedSoftwareInventoryAssessmentRecord $maximumRecord $softwarePolicy `
     (Test-CanonicalRecord $maximumRecord)
 $maximumReport=New-DeviceReadinessReportBytes -Record $maximumRecord `
@@ -108,9 +127,15 @@ $maximumInputs = @{
     CertificateTrustPolicy=Get-CertificateTrustPolicy -ConvertFromJsonCommand $facts.convertFromJsonCommand
     MicrosoftConnectivityPolicy=Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand $facts.convertFromJsonCommand
 }
+$lateBytes = New-DeviceReadinessReportBytes -Record $delayedRecord -ConsoleReportLanguage en @maximumInputs
+$lateText = [Text.Encoding]::UTF8.GetString($lateBytes)
+Assert-Equal $true $lateText.Contains('Software interpretation timed out') 'Applications explains the late guidance'
+Assert-Equal $true $lateText.Contains('FINDING.SOFTWARE_RULE_TIMED_OUT') 'technical detail retains its specific reason'
+Assert-Equal $true (Test-ConsoleReportBinding $delayedRecord $lateBytes) 'the delayed record regenerates the same report'
 $consoleBytes=New-DeviceReadinessReportBytes -Record $maximumRecord -ConsoleReportLanguage en @maximumInputs
 $consoleText=[Text.Encoding]::UTF8.GetString($consoleBytes)
 $table=[regex]::Match($consoleText,'(?s)<table id="inventory">.*?</table>').Value
+Assert-Equal $true $lateText.Contains($table) 'even when guidance is late all registrations are unchanged'
 Assert-Equal 128 ([regex]::Matches($table,'<tr><td>').Count) 'retain every software registration'
 Assert-Equal $true ($consoleBytes.Length -gt 262144) 'exercise the former failure case'
 Assert-Equal $true (Test-ConsoleReportInteraction $consoleText) 'offline policy stays intact at maximum inventory'

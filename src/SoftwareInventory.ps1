@@ -1166,8 +1166,28 @@ function Add-SoftwareInventoryEvidenceRecord {
 
 function Invoke-SoftwareInventoryRule {
     param([Parameter(Mandatory)]$Rule,[Parameter(Mandatory)][int]$InputObservationCount,[Parameter(Mandatory)][scriptblock]$Evaluation)
-    $watch=[Diagnostics.Stopwatch]::StartNew();$results=@(& $Evaluation);$watch.Stop()
-    if($InputObservationCount -gt [int]$Rule.maximumInputObservations -or $watch.ElapsedMilliseconds -gt [int]$Rule.deadlineMilliseconds -or $results.Count -ne 1 -or [string]$results[0].outcome -notin @('NeedsAttention','Informational','Indeterminate')){throw "The release-owned $($Rule.operationId) rule violated its finite result contract."}
+    $message = "The release-owned $($Rule.operationId) rule violated its finite result contract."
+    if ($InputObservationCount -lt 0 -or $InputObservationCount -gt [int]$Rule.maximumInputObservations) {
+        $failure = [InvalidOperationException]::new($message)
+        $failure.Data['ReasonCode'] = 'SOFTWARE.RULE_INPUT_LIMIT'
+        throw $failure
+    }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $results = @(& $Evaluation)
+    $watch.Stop()
+    if ($results.Count -ne 1 -or $null -eq $results[0] -or
+        -not $results[0].PSObject.Properties['outcome'] -or
+        $results[0].outcome -isnot [string] -or
+        $results[0].outcome -cnotin @('NeedsAttention','Informational','Indeterminate')) {
+        $failure = [InvalidOperationException]::new($message)
+        $failure.Data['ReasonCode'] = 'SOFTWARE.RULE_INVALID_RESULT'
+        throw $failure
+    }
+    # Discard a late conclusion without erasing independently validated source
+    # evidence. Invalid inputs and results remain fatal even on a slow machine.
+    if ($watch.ElapsedMilliseconds -gt [int]$Rule.deadlineMilliseconds) {
+        return [pscustomobject]@{outcome='Indeterminate';reasonCode='FINDING.SOFTWARE_RULE_TIMED_OUT'}
+    }
     $results[0]
 }
 
@@ -1179,13 +1199,39 @@ function Complete-ValidatedSoftwareInventoryAssessmentRecord {
     $userScopes=@($Policy.scopes|Where-Object {$_.scopeId -like '*.assessment-user*'}|ForEach-Object scopeId)
     $machineCoverage=@($Record.coverage|Where-Object scopeId -in $machineScopes);$userCoverage=@($Record.coverage|Where-Object scopeId -in $userScopes)
     $softwareObservations=@($Record.observations|Where-Object fieldId -like 'field:software.*')
-    $machineObservationIds=@($machineCoverage|ForEach-Object {@($_.observationIds)})
-    $userObservationIds=@($userCoverage|ForEach-Object {@($_.observationIds)})
-    $machineObservations=@($softwareObservations|Where-Object {$_.observationId -in $machineObservationIds})
-    $userObservations=@($softwareObservations|Where-Object {$_.observationId -in $userObservationIds})
-    $machineResult=Invoke-SoftwareInventoryRule $rules['machine-software-inventory'] $machineObservations.Count {if(@($machineCoverage|Where-Object state -ne Complete).Count){[pscustomobject]@{outcome='Indeterminate';reasonCode='FINDING.MACHINE_SOFTWARE_EVIDENCE_INCOMPLETE'}}elseif(@($machineObservations|Where-Object valueState -eq ObservedValue).Count){[pscustomobject]@{outcome='NeedsAttention'}}else{[pscustomobject]@{outcome='Informational'}}}
-    $userResult=Invoke-SoftwareInventoryRule $rules['assessment-user-software-inventory'] $userObservations.Count {if(@($userCoverage|Where-Object state -ne Complete).Count){[pscustomobject]@{outcome='Indeterminate';reasonCode='FINDING.USER_SOFTWARE_EVIDENCE_INCOMPLETE'}}elseif(@($userObservations|Where-Object valueState -eq ObservedValue).Count){[pscustomobject]@{outcome='NeedsAttention'}}else{[pscustomobject]@{outcome='Informational'}}}
-    $coverageResult=Invoke-SoftwareInventoryRule $rules['software-inventory-coverage'] $softwareObservations.Count {if(@($Record.coverage|Where-Object {$_.scopeId -in @($Policy.scopes.scopeId) -and $_.state -ne 'Complete'}).Count -gt 0){[pscustomobject]@{outcome='Indeterminate';reasonCode='FINDING.SOFTWARE_EVIDENCE_INCOMPLETE'}}else{[pscustomobject]@{outcome='Informational'}}}
+    # Index coverage once. Preserve record order for the evidence references.
+    $machineIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $userIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($scope in $machineCoverage) { $machineIds.UnionWith([string[]]$scope.observationIds) }
+    foreach ($scope in $userCoverage) { $userIds.UnionWith([string[]]$scope.observationIds) }
+    $machineObservations = @($softwareObservations | Where-Object { $machineIds.Contains($_.observationId) })
+    $userObservations = @($softwareObservations | Where-Object { $userIds.Contains($_.observationId) })
+
+    function Get-InventoryConclusion($Coverage, $Observations, $IncompleteReason) {
+        foreach ($scope in $Coverage) {
+            if ($scope.state -ne 'Complete') {
+                return [pscustomobject]@{outcome='Indeterminate';reasonCode=$IncompleteReason}
+            }
+        }
+        foreach ($item in $Observations) {
+            if ($item.valueState -eq 'ObservedValue') { return [pscustomobject]@{outcome='NeedsAttention'} }
+        }
+        [pscustomobject]@{outcome='Informational'}
+    }
+    $machineResult = Invoke-SoftwareInventoryRule $rules['machine-software-inventory'] $machineObservations.Count {
+        Get-InventoryConclusion $machineCoverage $machineObservations 'FINDING.MACHINE_SOFTWARE_EVIDENCE_INCOMPLETE'
+    }
+    $userResult = Invoke-SoftwareInventoryRule $rules['assessment-user-software-inventory'] $userObservations.Count {
+        Get-InventoryConclusion $userCoverage $userObservations 'FINDING.USER_SOFTWARE_EVIDENCE_INCOMPLETE'
+    }
+    $coverageResult = Invoke-SoftwareInventoryRule $rules['software-inventory-coverage'] $softwareObservations.Count {
+        foreach ($scope in $Record.coverage) {
+            if ($scope.scopeId -in $Policy.scopes.scopeId -and $scope.state -ne 'Complete') {
+                return [pscustomobject]@{outcome='Indeterminate';reasonCode='FINDING.SOFTWARE_EVIDENCE_INCOMPLETE'}
+            }
+        }
+        [pscustomobject]@{outcome='Informational'}
+    }
     foreach($definition in @(@{kind='machine-software-inventory';target='subject:device:primary';result=$machineResult;observations=$machineObservations},@{kind='assessment-user-software-inventory';target='subject:assessment-user:primary';result=$userResult;observations=$userObservations},@{kind='software-inventory-coverage';target='subject:device:primary';result=$coverageResult;observations=$softwareObservations})){
         $rule=$rules[$definition.kind];$findingId="finding:$($definition.kind):$($Record.run.runId)";$finding=[ordered]@{findingId=$findingId;ruleId=[string]$rule.ruleId;targetSubjectId=[string]$definition.target;outcome=[string]$definition.result.outcome;evidenceReferences=@($definition.observations|Select-Object -First 16|ForEach-Object {[pscustomobject][ordered]@{observationId=$_.observationId;fieldId=$_.fieldId;subjectId=$_.subjectId}})}
         if($definition.result.PSObject.Properties['reasonCode']){$finding.reasonCode=[string]$definition.result.reasonCode};$Record.findings=@($Record.findings)+[pscustomobject]$finding

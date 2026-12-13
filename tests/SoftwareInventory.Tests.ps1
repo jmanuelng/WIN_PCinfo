@@ -143,4 +143,27 @@ Assert-Equal $false $projection.pathsOrHashesCollected `
 Assert-Equal $false $projection.licenseMaterialCollected `
     'license and product-key material cannot enter the payload'
 
+# A scheduling delay may invalidate guidance but must not discard validated facts.
+$machineRule = $policy.rules | Where-Object findingKind -eq 'machine-software-inventory'
+$slow = Invoke-SoftwareInventoryRule $machineRule 1 {
+    Start-Sleep -Milliseconds (30 + $machineRule.deadlineMilliseconds)
+    [pscustomobject]@{outcome='NeedsAttention'}
+}
+Assert-Equal 'Indeterminate' $slow.outcome 'reject a late conclusion'
+Assert-Equal 'FINDING.SOFTWARE_RULE_TIMED_OUT' $slow.reasonCode 'explain the missing interpretation'
+
+foreach ($fault in 'ExcessInput','NoResult','Multiple','Invalid','LateInvalid') {
+    $count = if ($fault -eq 'ExcessInput') { 1 + $machineRule.maximumInputObservations } else { 1 }
+    $rejected = $false
+    try {
+        $null = Invoke-SoftwareInventoryRule $machineRule $count {
+            if ($fault -eq 'LateInvalid') { Start-Sleep -Milliseconds (30 + $machineRule.deadlineMilliseconds) }
+            if ($fault -in 'Invalid','LateInvalid') { return [pscustomobject]@{outcome='Invalid'} }
+            if ($fault -ne 'NoResult') { [pscustomobject]@{outcome='Informational'} }
+            if ($fault -eq 'Multiple') { [pscustomobject]@{outcome='Informational'} }
+        }
+    } catch { $rejected = $_.Exception.Message -like '*violated its finite result contract*' }
+    Assert-Equal $true $rejected "$fault cannot turn a rule contract violation into a timeout"
+}
+
 Write-Output 'PASS: Software Inventory payloads preserve identity, context, bounds, and privacy.'

@@ -605,6 +605,12 @@ function New-ConsoleReportHtml {
             ' · ' + $panel.gaps + '</a><a href="#advice' + $Index + '">' + (Label 'Interpretation and next steps' 'Interpretación y próximos pasos') + '</a></div>'
         $jump
         if ($Index -eq 5) {
+            foreach ($finding in $Record.findings) {
+                if ($finding.PSObject.Properties['reasonCode'] -and $finding.reasonCode -eq 'FINDING.SOFTWARE_RULE_TIMED_OUT') {
+                    '<p class="gap">' + (Label 'Software interpretation timed out. Review the collected registrations and coverage below before planning migration.' 'Se agotó el tiempo para interpretar el software. Revisa los registros y la cobertura antes de planificar la migración.') + '</p>'
+                    break
+                }
+            }
             if ($appsUnavailable) {
                 # Keep the reviewed script's table targets but hide empty filters.
                 $hint = if (@($Record.coverage | Where-Object {
