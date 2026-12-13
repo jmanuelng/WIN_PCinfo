@@ -22,6 +22,8 @@ The release policy and schema admit only:
 - Boolean field `field:device.mdm-bridge.provider-available`; and
 - collector `collector:windows.mdm-bridge.device-manageability` version `1.0.0`.
 
+Activation has a separate five-second limit for startup and worker verification. Only an authenticated peer can begin the five-second operation window. Cancellation remains linked throughout both windows. Neither window can extend an expired activation or restart a cancelled request. The ten-second task limit and separate cleanup checks remain in force.
+
 The same operation freezes `LocalSystemOnly`, `OfflineOnly`, the active Microsoft-signed PowerShell host, five named platform dependencies, one attempt, a 5-second operation deadline, an 8-KiB result bound, and coordinator-owned Job/task/pipe cleanup. These are operation fields, not assumptions inferred from the runner.
 
 For the Policy CSP result branch, the frozen release catalogs admit only:

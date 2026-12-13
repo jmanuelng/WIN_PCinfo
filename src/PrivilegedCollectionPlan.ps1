@@ -3327,7 +3327,8 @@ function Invoke-PrivilegedCollectionPlan {
     }
     $systemMilliseconds = 0
     if ($null -ne $SystemPlanResult) {
-        $systemMilliseconds = [int]$systemPolicy.deadlines.operationMaximumMilliseconds +
+        $systemMilliseconds = [int]$systemPolicy.deadlines.activationMaximumMilliseconds +
+            [int]$systemPolicy.deadlines.operationMaximumMilliseconds +
             [int]$systemPolicy.deadlines.cleanupMaximumMilliseconds +
             [int]$systemPolicy.deadlines.cancellationGraceMilliseconds +
             [int]$systemPolicy.deadlines.terminationVerificationMilliseconds +

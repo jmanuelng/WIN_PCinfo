@@ -331,6 +331,29 @@ if ($watch.ElapsedMilliseconds -gt 3000) {
     throw "SYSTEM cancellation exceeded its bounded acknowledgement window: $($watch.ElapsedMilliseconds) ms."
 }
 
+# A slow, verified activation should not spend the operation budget. Inject
+# latency only in this synthetic test. Still perform the real peer checks.
+& {
+    $originalScenario = ${function:Get-SystemCollectionValidationScenario}
+    $originalPeer = ${function:Get-SystemCollectionWorkerPeer}
+    function Get-SystemCollectionValidationScenario([string] $Name) {
+        $fixture = & $originalScenario -Name $Name
+        $fixture.operationDeadlineMilliseconds = 1200
+        $fixture.workerDeadlineMilliseconds = 5000
+        $fixture
+    }
+    function Get-SystemCollectionWorkerPeer {
+        param($Server, $OwnedJob, $ExpectedExecutable, $ExpectedDigest,
+            $ExpectedSid, [ref] $IdentityHandle, $ExpectedProcessId)
+        Start-Sleep -Milliseconds 1500
+        & $originalPeer @PSBoundParameters
+    }
+    $delayed = Invoke-SystemCollectionPlan -Plan $planResult.Plan `
+        -PlanDigest $planResult.Digest -ValidationScenario 'SyntheticSuccess'
+    Assert-Equal 'Completed' $delayed.state 'activation and operation each have their own deadline'
+    Assert-Equal $true $delayed.cleanup.verified 'slow activation still proves cleanup'
+}
+
 $timeoutWatch = [System.Diagnostics.Stopwatch]::StartNew()
 $timedOut = Invoke-SystemCollectionPlan -Plan $planResult.Plan `
     -PlanDigest $planResult.Digest -ValidationScenario 'Timeout'

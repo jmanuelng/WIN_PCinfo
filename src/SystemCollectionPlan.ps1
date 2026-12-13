@@ -1919,10 +1919,9 @@ function Invoke-SystemCollectionPlan {
     $worker = $null
     $taskActivation = $null
     $deadline = [System.Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken)
-    $deadline.CancelAfter($(if ($null -ne $scenario.operationDeadlineMilliseconds -and $null -eq $PrivilegeChannel) {
-        [int] $scenario.operationDeadlineMilliseconds
-    }
-    else { [int] $policy.deadlines.operationMaximumMilliseconds }))
+    # Activation includes scheduler startup and authenticated peer admission.
+    # The operation has its own budget after admission, on the same linked token.
+    $deadline.CancelAfter([int] $policy.deadlines.activationMaximumMilliseconds)
     $cleanupVerified = $false
     $pipeAbsent = $false
     $workerTreeAbsent = $false
@@ -2069,9 +2068,11 @@ function Invoke-SystemCollectionPlan {
         if ($null -ne $worker) { $worker.Dispose() }
         $worker=$admittedWorker
         $peerVerified = $true
-        if ($null -ne $PrivilegeChannel -and $null -ne $scenario.operationDeadlineMilliseconds) {
-            $deadline.CancelAfter([int]$scenario.operationDeadlineMilliseconds)
-        }
+        $deadline.Token.ThrowIfCancellationRequested()
+        $operationLimit = if ($null -ne $scenario.operationDeadlineMilliseconds) {
+            [int] $scenario.operationDeadlineMilliseconds
+        } else { [int] $policy.deadlines.operationMaximumMilliseconds }
+        $deadline.CancelAfter($operationLimit)
         if (-not $validationFixture) {
             # LocalSystem provenance becomes true only after the authenticated
             # worker has proved SID S-1-5-18, its process identity, payload
