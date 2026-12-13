@@ -45,4 +45,54 @@ foreach ($case in @('UnknownOperation','OwnershipTransfer','UntypedDeadline','Wr
         Assert-Equal $true $reply.absent "$case leaves no SYSTEM activation resource"
     } finally { $deadline.Dispose(); $stream.Dispose() }
 }
+# Exercise the broker helpers as they are composed into the administrator worker.
+# Simulate Task Scheduler only. The inert engine exits on EOF from Stop().
+$brokerAst=[Management.Automation.Language.Parser]::ParseInput((Get-PrivilegedCollectionWorkerSource),[ref]$null,[ref]$null)
+foreach ($helper in 'Test-SystemTaskNotFound','Get-SystemCollectionOwnedTaskInstances','Test-SystemCollectionProcessIdsAbsent','Remove-SystemCollectionTransientTask') {
+    $node=$brokerAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $helper},$false)
+    . ([scriptblock]::Create($node.Extent.Text))
+}
+$start=[Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+$start.UseShellExecute=$false
+$start.CreateNoWindow=$true
+$start.RedirectStandardInput=$true
+foreach ($arg in '-NoProfile','-NonInteractive','-Command','[Console]::ReadLine() | Out-Null') { $start.ArgumentList.Add($arg) }
+$script:engine=[Diagnostics.Process]::Start($start)
+try {
+    $script:registered=$true
+    $script:running=$true
+    $script:includedHidden=$false
+    $script:wrongStop=$false
+    $script:task=[pscustomobject]@{ InstanceGuid=[guid]::NewGuid().ToString('B'); EnginePID=$script:engine.Id }
+    $script:task | Add-Member ScriptMethod Stop {
+        if ($args.Count) { $script:wrongStop=$true; throw 'RunningTask.Stop takes no arguments.' }
+        if ($script:running) { $script:engine.StandardInput.Close(); $script:running=$false }
+    }
+    $service=[pscustomobject]@{}
+    $service | Add-Member ScriptMethod GetRunningTasks {
+        param($Flags)
+        $script:includedHidden=$Flags -eq 1
+        $list=[pscustomobject]@{ Count=[int]($script:includedHidden -and $script:running) }
+        $list | Add-Member ScriptMethod Item { param($Index); $script:task }
+        $list
+    }
+    $folder=[pscustomobject]@{}
+    $folder | Add-Member ScriptMethod DeleteTask { param($Name,$Flags); $script:registered=$false }
+    $folder | Add-Member ScriptMethod GetTask {
+        param($Name)
+        if (-not $script:registered) { throw [Runtime.InteropServices.COMException]::new('Task not found.',-2147024894) }
+        [pscustomobject]@{}
+    }
+    $activation=[pscustomobject]@{Service=$service;Folder=$folder;InstanceGuid=$script:task.InstanceGuid;RunningTask=$script:task}
+    $outcome=Remove-SystemCollectionTransientTask -Activation $activation -TaskName ('WINPCInfo-SystemCollection-v1-'+[guid]::NewGuid().ToString('N')) -MaximumMilliseconds 3000
+    "Broker absence=$($outcome.Absent) hidden=$script:includedHidden invalidStop=$script:wrongStop engineGone=$($outcome.EngineProcessAbsent)"
+    Assert-Equal $true $outcome.Absent 'hidden task exit is confirmed before release'
+    Assert-Equal $true $script:includedHidden 'scheduler query must include the hidden instance'
+    Assert-Equal $false $script:wrongStop 'IRunningTask.Stop has no flags'
+}
+finally {
+    if (-not $script:engine.HasExited) { $script:engine.StandardInput.Close(); $null=$script:engine.WaitForExit(5000) }
+    $script:engine.Dispose()
+}
+
 Write-Output 'PASS: SYSTEM broker refuses arbitrary operations, ownership transfer, untyped parameters, changed plans and expired input.'

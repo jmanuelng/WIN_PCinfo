@@ -39,6 +39,38 @@ try {
     Assert-Equal $true $result.cleanup.verified 'broker-confirmed preactivation absence requires no nonexistent journal witness'
     Assert-Equal 0 @((Read-RunRecoveryJournal -LiteralPath $context.Journal.journalPath).systemTasks).Count 'no task intent was registered'
     Assert-Equal 0 @($script:frames|Where-Object {$_ -match 'SystemActivationAuthorized'}).Count 'no persistent activation was authorized'
+    # A negative, malformed or lost release cannot turn a cancellation into
+    # a clean result. Use the same coordinator and only vary the broker reply.
+    function Read-BoundedCollectionChannelFrame {
+        param($Stream,$MaximumBytes,$CancellationToken)
+        $script:reads++
+        if ($script:reads -eq 1) { $script:cancel.Cancel(); throw [OperationCanceledException]::new() }
+        if ($script:testReply -eq 'Closed') { throw [IO.EndOfStreamException]::new() }
+        $script:testReply
+    }
+    foreach ($case in @(
+        @('{"kind":"SystemReleased","absent":false,"reason":"Engine"}','SYSTEM.ENGINE_UNVERIFIED'),
+        @('{"kind":"SystemReleased","absent":false,"reason":"Instance"}','SYSTEM.INSTANCE_UNVERIFIED'),
+        @('{"kind":"SystemReleased","absent":false,"reason":"Registration"}','SYSTEM.REGISTRATION_UNVERIFIED'),
+        @('{"kind":"SystemReleased","absent":true,"reason":"Engine"}','SYSTEM.RELEASE_INVALID'),
+        @('{"kind":"SystemReleased","absent":"true","reason":"None"}','SYSTEM.RELEASE_INVALID'),
+        @('Closed','SYSTEM.RELEASE_EOF')
+    )) {
+        $script:reads=0
+        $script:testReply=$case[0]
+        $script:StatusDeskTransport=@{State=@{}}
+        $script:cancel.Dispose()
+        $script:cancel=[Threading.CancellationTokenSource]::new()
+        $stream=[IO.MemoryStream]::new()
+        try {
+            $failed=Invoke-SystemCollectionPlan -Plan $plan.Plan -PlanDigest $plan.Digest `
+                -PrivilegeChannel ([pscustomobject]@{Stream=$stream;Activated=$false}) -CancellationToken $script:cancel.Token
+        } finally { $stream.Dispose() }
+        Assert-Equal $false $failed.cleanup.verified 'missing or contradictory release blocks cleanup'
+        Assert-Equal 'CleanupIncomplete' $failed.state 'uncertainty takes priority over cancellation'
+        Assert-Equal $case[1] $script:StatusDeskTransport.State.ConsoleTaskStop 'controlled release failure stage'
+    }
+    Write-Output 'PASS: negative, contradictory and interrupted broker acknowledgements block cleanup.'
 }
 finally {
     $script:cancel.Dispose()

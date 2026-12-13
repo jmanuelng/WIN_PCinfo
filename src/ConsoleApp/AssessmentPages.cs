@@ -61,13 +61,17 @@ public partial class MainWindow
         PageContent.Children.Add(Frame(inventory));
         Actions.Children.Add(ActionButton("GetStarted", T("Get started", "Comenzar"), () => Go(Page.Options), true, "arrow"));
         Actions.Children.Add(ActionButton("OpenExisting", T("Open saved report", "Abrir informe guardado"), OpenExisting, symbol: "folder"));
-        if (!engine.IsDemo)
-            Actions.Children.Add(ActionButton("CheckPrevious", T("Check previous run", "Revisar ejecución anterior"), () =>
-            {
-                inspection = recoveryBinding = "";
-                Go(Page.Inspection);
-                engine.Inspect();
-            }));
+        if (!engine.IsDemo) AddPreviousRunCheck();
+    }
+
+    private void AddPreviousRunCheck()
+    {
+        Actions.Children.Add(ActionButton("CheckPrevious", T("Check previous run", "Revisar ejecución anterior"), () =>
+        {
+            inspection = recoveryBinding = "";
+            Go(Page.Inspection);
+            engine.Inspect();
+        }));
     }
 
     private void Options()

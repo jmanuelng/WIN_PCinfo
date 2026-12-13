@@ -84,6 +84,8 @@ The tracer-bullet generated application still ends with package-integrity failur
 
 Every terminal path disposes the pipe, terminates and verifies the complete Job-owned tree, stops the exact transient task if it exists, deletes it, and verifies its registration, instance, and captured engine processes absent. Cleanup uses one bounded idempotent retry. A task-name prefix is never used as a deletion wildcard.
 
+The transient task is hidden. The administrator process includes hidden tasks in the [running-task query](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskservice-getrunningtasks) and follows only the exact instance GUID. Both the returned instance and the original running handle use the parameterless [RunningTask.Stop method](https://learn.microsoft.com/en-us/windows/win32/taskschd/runningtask-stop). Cleanup still requires independent instance, registration and engine exit checks. The coordinator allows the cleanup and termination verification intervals for the acknowledgement. Failure references distinguish the transport stage and any missing proof. A negative reply never authorizes a successful result.
+
 The twenty-case automated matrix covers allowed and unknown operation IDs, invalid parameters, activation failure, worker loss, cancellation, timeout, denial, abnormal cleanup, malformed/duplicate result fields, unknown catalogs, future builds, provider absence versus provider-query failure, empty versus multiple result nodes, unsupported classes, operational result-query failure, value bounds, and contradictory provider/catalog states. These cases run unelevated and therefore report:
 
 - validation mode `SyntheticUnelevated`;

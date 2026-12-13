@@ -166,6 +166,9 @@ public partial class MainWindow
     {
         bool timeout = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_TIMED_OUT ", System.StringComparison.Ordinal);
         bool earlyExit = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_INTEGRITY_FAILED WorkerExit", System.StringComparison.Ordinal);
+        bool inspectSystem = !engine.IsDemo && engine.Blocker.Length == 0 &&
+            failure.StartsWith("Cleanup SYSTEM.", System.StringComparison.Ordinal) &&
+            string.Equals(folder, engine.DefaultFolder, System.StringComparison.OrdinalIgnoreCase);
         var (title, reason) = failure switch
         {
             _ when earlyExit => (T("Administrator process closed", "Se cerró el proceso de administrador"),
@@ -188,6 +191,9 @@ public partial class MainWindow
             "Folder" => (T("Choose another folder", "Elige otra carpeta"),
                 T("Select a writable, private folder on a fixed local drive. Review and approve the updated plan before starting.",
                     "Selecciona una carpeta privada con permiso de escritura en una unidad local fija. Revisa y aprueba el plan antes de iniciar.")),
+            _ when inspectSystem => (T("Cleanup needs attention", "La limpieza requiere atención"),
+                T("Windows could not confirm that the SYSTEM task and its worker stopped. Keep the folder private. Check the previous run before trying again. The check does not start an assessment.",
+                    "No se pudo confirmar que se detuvieran la tarea de SYSTEM y su proceso. Mantén la carpeta en privado. Revisa la ejecución anterior antes de reintentar. La revisión no inicia una evaluación.")),
             _ when failure == "Cleanup" || failure.StartsWith("Cleanup ", System.StringComparison.Ordinal) => (T("Cleanup needs attention", "La limpieza requiere atención"),
                 T("Temporary files or processes may remain. Keep the folder private and contact IT before starting another assessment.",
                     "Pueden quedar archivos temporales o procesos. Mantén la carpeta en privado y contacta con TI antes de volver a iniciar.")),
@@ -201,6 +207,7 @@ public partial class MainWindow
             Detail("shield", T("Reference for support", "Referencia de soporte"), failure[11..]);
         if (failure.StartsWith("Cleanup ", System.StringComparison.Ordinal))
             Detail("shield", T("Reference for support", "Referencia de soporte"), failure[8..]);
+        if (inspectSystem) AddPreviousRunCheck();
         if (timeout && engine.Blocker.Length == 0)
             Actions.Children.Add(ActionButton("ReviewLocalOnly", T("Review Local Only", "Revisar Solo local"),
                 () => { failure = ""; localOnly = true; Go(Page.Options); }, true));

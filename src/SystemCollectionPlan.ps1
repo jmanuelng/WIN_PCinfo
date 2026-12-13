@@ -1323,6 +1323,10 @@ function Invoke-SystemActivationWorker {
         } elseif ($null -eq $activation) {
             $cleanup=[pscustomobject]@{Absent=$true}
         } else { $cleanup=Remove-SystemCollectionTransientTask -Activation $activation -TaskName $taskName -MaximumMilliseconds 3000 }
+        if (-not $cleanup.Absent -and $failureReason -eq 'None') {
+            $failureReason=if (-not $cleanup.EngineProcessAbsent) { 'Engine' }
+                elseif (-not $cleanup.InstanceAbsent) { 'Instance' } else { 'Registration' }
+        }
         try { Write-Frame -Stream $Stream -Json (@{kind='SystemReleased';absent=([bool]$cleanup.Absent -and -not $cleanupUnverified);reason=$failureReason}|ConvertTo-Json -Compress) -MaximumBytes 16384 -Token ([Threading.CancellationToken]::None) } catch {}
     }
 }
@@ -1453,7 +1457,8 @@ function Get-SystemCollectionOwnedTaskInstances {
 
     if ([string]::IsNullOrWhiteSpace([string] $Activation.InstanceGuid)) { return @() }
     try {
-        $running = $Activation.Service.GetRunningTasks(0)
+        # Our task is hidden. Match only its exact running instance.
+        $running = $Activation.Service.GetRunningTasks(1)
         @(
             for ($index = 1; $index -le [int] $running.Count; $index++) {
                 $candidate = $running.Item($index)
@@ -1523,7 +1528,9 @@ function Remove-SystemCollectionTransientTask {
                 if ($engineProcessId -gt 0) { $null = $ownedProcessIds.Add($engineProcessId) }
             }
             catch {}
-            try { $Activation.RunningTask.Stop(0) } catch {}
+            # IRunningTask.Stop() has no flags. IRegisteredTask.Stop(0)
+            # is a different interface and does not identify this instance.
+            try { $Activation.RunningTask.Stop() } catch {}
         }
         if ($deleteAttempts -lt 2) {
             try { $Activation.Folder.DeleteTask($TaskName, 0) } catch {}
@@ -2314,23 +2321,48 @@ function Invoke-SystemCollectionPlan {
         $taskAbsent = [bool] $taskCleanup.Absent -and -not $activationCleanupUnverified
         if ($brokerActivationStarted) {
             $taskStage = 'SYSTEM.BROKER_RELEASE'
-            $brokerCleanup=[Threading.CancellationTokenSource]::new(3500)
+            # Allow the broker its full cleanup interval plus the bounded
+            # exit verification window for the final acknowledgement.
+            $releaseLimit = [int]$policy.deadlines.cleanupMaximumMilliseconds +
+                [int]$policy.deadlines.terminationVerificationMilliseconds
+            $brokerCleanup=[Threading.CancellationTokenSource]::new($releaseLimit)
             try {
-                if ($brokerAlreadyReleased) { $taskAbsent=$brokerReleaseVerified }
+                if ($brokerAlreadyReleased) {
+                    $taskStage='SYSTEM.ACTIVATION_CLEANUP'
+                    $taskAbsent=$brokerReleaseVerified
+                }
                 else {
+                    $taskStage='SYSTEM.RELEASE_SEND'
                     Write-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -Json '{"kind":"ReleaseSystemPlan"}' -MaximumBytes 16384 -CancellationToken $brokerCleanup.Token
                     $taskAbsent=$false
                     for ($replyIndex=0; $replyIndex -lt 3; $replyIndex++) {
+                        $taskStage='SYSTEM.RELEASE_READ'
                         $released=(Read-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -MaximumBytes 16384 -CancellationToken $brokerCleanup.Token)|ConvertFrom-Json -Depth 3
+                        $taskStage='SYSTEM.RELEASE_INVALID'
                         if ($released.kind -ceq 'SystemReleased') {
-                            $taskAbsent=@($released.PSObject.Properties).Count -eq 3 -and $released.absent -is [bool] -and $released.absent -and
-                                $released.reason -cin @('None','ActivationDenied','ActivationFailed','ProtocolRejected')
+                            if (@($released.PSObject.Properties).Count -ne 3 -or
+                                $released.absent -isnot [bool] -or $released.reason -isnot [string]) { break }
+                            if ($released.absent) {
+                                $taskAbsent=$released.reason -cin @('None','ActivationDenied','ActivationFailed','ProtocolRejected')
+                            } else {
+                                # Negative proof can refine the support reference only.
+                                $taskStage = switch -CaseSensitive ($released.reason) {
+                                    'Engine' { 'SYSTEM.ENGINE_UNVERIFIED' }
+                                    'Instance' { 'SYSTEM.INSTANCE_UNVERIFIED' }
+                                    'Registration' { 'SYSTEM.REGISTRATION_UNVERIFIED' }
+                                    default { 'SYSTEM.BROKER_CLEANUP' }
+                                }
+                            }
                             break
                         }
                         if ($released.kind -cnotin @('SystemActivationReady','SystemActivated')) { break }
                     }
                 }
-            } catch { $taskAbsent=$false } finally { $brokerCleanup.Dispose() }
+            } catch {
+                $taskAbsent=$false
+                if ($brokerCleanup.IsCancellationRequested) { $taskStage='SYSTEM.RELEASE_TIMEOUT' }
+                elseif ($_.Exception.GetBaseException() -is [IO.EndOfStreamException]) { $taskStage='SYSTEM.RELEASE_EOF' }
+            } finally { $brokerCleanup.Dispose() }
         }
         $journalVariable = Get-Variable -Name AssessmentRunJournalPath -Scope Script -ErrorAction SilentlyContinue
         if ($taskAbsent -and $workerTreeAbsent -and ($null -ne $taskActivation -or $brokerIntentRecorded) -and
