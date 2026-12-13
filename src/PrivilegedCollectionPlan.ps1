@@ -280,6 +280,9 @@ public static class WinPCInfoPrivilegedWorkerPipe
 }
 "@
 
+# Compile operation-specific helpers only after the worker is in its Job,
+# both peers are verified and the approved plan has started.
+function Initialize-PrivilegedOperationTypes {
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -722,6 +725,7 @@ public static class WinPCInfoEffectivePolicyNativeSource
     }
 }
 "@
+}
 
 # UAC gives the worker more authority than the coordinator, so the worker must
 # join the coordinator's private kill-on-close Windows Job Object before it
@@ -2547,6 +2551,7 @@ try {
         $null = [System.Diagnostics.Process]::Start($childStartInfo)
         [System.Threading.Thread]::Sleep(10000)
     }
+    Initialize-PrivilegedOperationTypes
     $resultBody = [ordered]@{
         kind = 'PlanResult'
         contractVersion = '1.0.0'
@@ -3462,7 +3467,8 @@ function Invoke-PrivilegedCollectionPlan {
         if ($FirmwareScenario -ne 'None') { 1 }
         if ($AdministratorScenario -ne 'None') { 2 }
     )
-    $phaseMaximumMilliseconds = $connectMilliseconds + (1 + $milestones.Count) * $operationMilliseconds + $systemMilliseconds
+    # Startup and the verified hello each have one finite allowance.
+    $phaseMaximumMilliseconds = 2 * $connectMilliseconds + (1 + $milestones.Count) * $operationMilliseconds + $systemMilliseconds
     $transportVariable = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
     $progressState = if ($null -ne $transportVariable) { $transportVariable.Value.State } else { $null }
     $workerStep = 'WorkerLaunch'
@@ -3656,6 +3662,10 @@ finally { $pipe.Dispose() }
             throw 'The privilege worker did not prove peer and artifact identity.'
         }
 
+        # Connecting alone does not buy time. Only the owned worker's
+        # authenticated hello can renew startup, once, to accept the plan.
+        $deadline.Token.ThrowIfCancellationRequested()
+        $deadline.CancelAfter($connectMilliseconds)
         $request = [pscustomobject][ordered]@{
             kind = 'ExecutePlan'
             contractVersion = '1.0.0'
@@ -3874,11 +3884,21 @@ finally { $pipe.Dispose() }
         }
     }
     catch [System.OperationCanceledException] {
-        $state = if ($CancellationToken.IsCancellationRequested) { 'Cancelled' } else { 'TimedOut' }
-        $reasonCode = if ($state -eq 'Cancelled') {
-            'PRIVILEGE.CANCELLED'
+        if ($CancellationToken.IsCancellationRequested) {
+            $state = 'Cancelled'
+            $reasonCode = 'PRIVILEGE.CANCELLED'
         }
-        else { 'PRIVILEGE.DEADLINE_EXCEEDED' }
+        elseif ($deadline.IsCancellationRequested) {
+            $state = 'TimedOut'
+            $reasonCode = 'PRIVILEGE.DEADLINE_EXCEEDED'
+        }
+        else {
+            # A cancelled I/O operation does not imply either a user choice
+            # or an expired timer. Stop without admitting unverified results.
+            $state = 'IntegrityFailed'
+            $reasonCode = 'PRIVILEGE.CHANNEL_FAILED'
+            $workerStep = 'WorkerInterrupted'
+        }
     }
     catch {
         $state = if ($failureStage -eq 'ELEVATION_DENIED') { 'Unavailable' }
@@ -3890,7 +3910,7 @@ finally { $pipe.Dispose() }
         elseif ($failureStage -eq 'PEER_IDENTITY') {
             'PRIVILEGE.PEER_IDENTITY_INVALID'
         }
-        elseif ($failureStage -in @('READ_EXECUTION','READ_RESULT') -and
+        elseif ($failureStage -in @('READ_EXECUTION','READ_PROGRESS','READ_RESULT') -and
             $_.Exception.GetBaseException() -is [IO.EndOfStreamException]) {
             'PRIVILEGE.WORKER_LOST'
         }

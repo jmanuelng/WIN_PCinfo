@@ -171,6 +171,11 @@ try {
             if ($site -eq 'Peer') { Save-ConsoleScreen 'SystemVerification' }
         }
         'PASS: SYSTEM verification refusals explain the stop without continuing the failed session.'
+        $fault=[WinPCInfo.EngineUpdate]::new('Failed','Assessment FIRMWARE.PRIVILEGE_INTEGRITY_FAILED WorkerInterrupted L123',-1,'',$false,'')
+        $null=$notify.Invoke($window,@($fault))
+        Invoke-WindowEvents
+        if ($window.FindName('Headline').Text -notmatch 'interrupt|interrump' -or $window.FindName('ReviewLocalOnly') -or
+            $window.FindName('OpenReport') -or $window.FindName('Approve')) { throw 'Unexpected interrupted administrator check screen' }
         foreach ($stage in 'WorkerConnect','WorkerHandshake','WorkerChecks','Connectivity') {
             $reference=if ($stage -eq 'Connectivity') { 'DEVICE_READINESS.MICROSOFT_CONNECTIVITY_FAILED' }
                 else { "FIRMWARE.PRIVILEGE_TIMED_OUT $stage" }

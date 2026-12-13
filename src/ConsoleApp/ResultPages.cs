@@ -198,6 +198,7 @@ public partial class MainWindow
         bool connectivity = !localOnly &&
             failure.StartsWith("Assessment DEVICE_READINESS.MICROSOFT_CONNECTIVITY_FAILED ", System.StringComparison.Ordinal);
         bool systemIntegrity = failure.StartsWith("Assessment IDENTITY.SYSTEM_INTEGRITY_FAILED ", System.StringComparison.Ordinal);
+        bool interrupted = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_INTEGRITY_FAILED WorkerInterrupted", System.StringComparison.Ordinal);
         bool earlyExit = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_INTEGRITY_FAILED WorkerExit", System.StringComparison.Ordinal);
         bool inspectSystem = !engine.IsDemo && engine.Blocker.Length == 0 &&
             failure.StartsWith("Cleanup SYSTEM.", System.StringComparison.Ordinal) &&
@@ -209,6 +210,9 @@ public partial class MainWindow
                   "La aplicación no pudo completar la comprobación de conectividad. Revisa Solo local para iniciar una evaluación sin solicitudes de red. Tendrás que aprobarla de nuevo.")),
             _ when systemIntegrity => (T("SYSTEM verification failed", "Falló la verificación de SYSTEM"),
                 SystemIntegrityMessage()),
+            _ when interrupted => (T("Administrator checks interrupted", "Comprobaciones de administrador interrumpidas"),
+                T("Communication with the administrator process was interrupted. The assessment stopped. Share the support reference with IT before trying again.",
+                  "Se interrumpió la comunicación con el proceso de administrador. La evaluación se detuvo. Comparte la referencia con TI antes de volver a intentarlo.")),
             _ when earlyExit => (T("Administrator process closed", "Se cerró el proceso de administrador"),
                 T("The process exited before it connected. Ask IT to check Windows application and script policy. Keep security settings in place.",
                     "El proceso terminó antes de conectarse. Pide a TI que revise las directivas de aplicaciones y scripts sin cambiar la seguridad.")),
@@ -288,8 +292,8 @@ public partial class MainWindow
     {
         string stage = failure.Split(' ')[2] switch
         {
-            "WorkerConnect" => T("The administrator process did not connect in time.",
-                "El proceso de administrador no se conectó a tiempo."),
+            "WorkerConnect" => T("The administrator process did not connect within five minutes of starting.",
+                "El proceso de administrador no se conectó en los cinco minutos posteriores al inicio."),
             "WorkerHandshake" => T("The administrator process did not finish verification in time.",
                 "El proceso de administrador no terminó la verificación a tiempo."),
             "WorkerChecks" => T("The process started but did not return the firmware, administrator and policy results in time.",

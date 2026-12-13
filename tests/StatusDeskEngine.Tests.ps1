@@ -259,6 +259,8 @@ function Get-PrivilegedCollectionWorkerSource {
 }
 function Get-PrivilegedCollectionPlanPolicy {
     $policy=Get-PreStartOriginalPrivilegePolicy
+    # Only the injected before-hello stall needs an accelerated deadline.
+    $policy.deadlines.connectMaximumMilliseconds=10000
     $source=(Get-PrivilegedCollectionWorkerSource).Replace("`r`n","`n").Replace("`r","`n")
     $policy.worker.payloadSha256=Get-PrivilegedCollectionPlanSha256 -Bytes ([Text.Encoding]::UTF8.GetBytes($source))
     $policy

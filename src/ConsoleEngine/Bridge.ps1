@@ -516,7 +516,7 @@ function Invoke-ConsoleRun {
             if ($code -cin @('FIRMWARE.PRIVILEGE_TIMED_OUT','FIRMWARE.PRIVILEGE_INTEGRITY_FAILED') -and
                 $transport.State.ContainsKey('ConsolePrivilegeStop')) {
                 $stopStage = [string]$transport.State.ConsolePrivilegeStop
-                if ($stopStage -cin @('WorkerLaunch','WorkerConnect','WorkerHandshake','WorkerChecks','WorkerSystem','WorkerExit')) {
+                if ($stopStage -cin @('WorkerLaunch','WorkerConnect','WorkerHandshake','WorkerChecks','WorkerSystem','WorkerExit','WorkerInterrupted')) {
                     $script:failure += ' ' + $stopStage
                 }
             }
