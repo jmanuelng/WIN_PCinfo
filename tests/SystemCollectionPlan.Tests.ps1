@@ -331,6 +331,37 @@ if ($watch.ElapsedMilliseconds -gt 3000) {
     throw "SYSTEM cancellation exceeded its bounded acknowledgement window: $($watch.ElapsedMilliseconds) ms."
 }
 
+# A peer verification failure and an invalid result must never collapse to
+# the same outer throw site or expose raw Windows diagnostics.
+& {
+    $script:StatusDeskTransport = @{State=@{ConsoleMilestone=0}}
+    try {
+        $ast = [Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $repositoryRoot 'src/ConsoleEngine/Bridge.ps1'), [ref]$null, [ref]$null)
+        $fn = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $n.Name -eq 'Get-ConsoleSystemIntegrityReference'}, $false)
+        $desk = $script:StatusDeskTransport.State
+        $bad = Invoke-SystemCollectionPlan -Plan $planResult.Plan -PlanDigest $planResult.Digest -ValidationScenario UnknownPolicyResultCatalog
+        Assert-Equal $true $bad.runIntegrityCompromised 'invalid catalog stops the run'
+        Assert-Equal $true $bad.cleanup.verified 'invalid catalog is distinct from cleanup failure'
+        Assert-Equal 'Catalog' ([string]$desk['ConsoleSystemStop']) 'IDENTITY.SYSTEM_INTEGRITY_FAILED must pinpoint the catalog rejection'
+        . ([scriptblock]::Create($fn.Extent.Text))
+        Assert-Equal $true ((Get-ConsoleSystemIntegrityReference $desk) -cmatch '^Catalog L[1-9][0-9]*$') 'exact validation site'
+        $desk.Clear()
+        function Get-SystemCollectionWorkerPeer {
+            param($Server,$OwnedJob,$ExpectedExecutable,$ExpectedDigest,$ExpectedSid,[ref]$IdentityHandle,$ExpectedProcessId)
+            throw [UnauthorizedAccessException]::new('PRIVATE-DIAGNOSTIC')
+        }
+        $blocked = Invoke-SystemCollectionPlan -Plan $planResult.Plan -PlanDigest $planResult.Digest -ValidationScenario SyntheticSuccess
+        Assert-Equal $true $blocked.runIntegrityCompromised 'a peer failure remains fatal'
+        Assert-Equal $true $blocked.cleanup.verified 'unadmitted child is gone'
+        Assert-Equal $true ((Get-ConsoleSystemIntegrityReference $desk) -cmatch '^Peer L[1-9][0-9]*$') 'the fixed peer stage excludes the raw exception'
+        $desk.ConsoleSystemStop='PRIVATE-DIAGNOSTIC'
+        $desk.ConsoleSystemLine='PRIVATE-DIAGNOSTIC'
+        Assert-Equal 'Unclassified' (Get-ConsoleSystemIntegrityReference $desk) 'only fixed stage names and numeric locations can cross the bridge'
+    } finally { Remove-Variable -Scope Script -Name StatusDeskTransport }
+}
+
 # A slow, verified activation should not spend the operation budget. Inject
 # latency only in this synthetic test. Still perform the real peer checks.
 & {
@@ -388,6 +419,7 @@ if ($watch.ElapsedMilliseconds -gt 3000) {
         $script:StatusDeskTransport.State.ConsoleMilestone = 0
         $repeated = Invoke-SystemCollectionPlan -Plan $planResult.Plan -PlanDigest $planResult.Digest -ValidationScenario SyntheticSuccess
         Assert-Equal 'SYSTEM.CHANNEL_INTEGRITY_FAILED' $repeated.reasonCode 'a duplicate progress frame cannot renew the operation'
+        Assert-Equal 'Checkpoint' $script:StatusDeskTransport.State.ConsoleSystemStop 'replayed progress is distinct from invalid evidence'
         Assert-Equal 2 $script:StatusDeskTransport.State.ConsoleMilestone 'a replay cannot increment visible progress'
         Assert-Equal $true $repeated.cleanup.verified 'replayed progress still requires verified cleanup'
     } finally { Remove-Variable -Name StatusDeskTransport -Scope Script }

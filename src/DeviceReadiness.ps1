@@ -2897,6 +2897,17 @@ function Invoke-DeviceReadinessSlice {
                 $exception.Data['ReasonCode']='IDENTITY.SYSTEM_CLEANUP_INCOMPLETE';throw $exception
             }
             if([bool]$systemResult.runIntegrityCompromised){
+                if ($null -ne $consoleTransport -and -not $consoleTransport.Value.State.ContainsKey('ConsoleSystemStop')) {
+                    # Early rejections occur before the worker channel exists.
+                    $consoleTransport.Value.State.ConsoleSystemStop = switch -CaseSensitive ($systemResult.reasonCode) {
+                        'SYSTEM.PLAN_INTEGRITY_INVALID' { 'Plan' }
+                        'SYSTEM.OPERATION_INVALID' { 'Operation' }
+                        'SYSTEM.PARAMETERS_INVALID' { 'Parameters' }
+                        'SYSTEM.WORKER_INTEGRITY_INVALID' { 'Payload' }
+                        'SYSTEM.EXECUTABLE_IDENTITY_INVALID' { 'Executable' }
+                        default { 'Unclassified' }
+                    }
+                }
                 $exception=[InvalidOperationException]::new(
                     'The predefined SYSTEM enrollment source lost run integrity.'
                 )

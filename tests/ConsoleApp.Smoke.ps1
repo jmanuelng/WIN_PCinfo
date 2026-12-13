@@ -160,6 +160,17 @@ try {
         if ($window.FindName('IdleNotice').Visibility -ne 'Collapsed' -or
             $window.FindName('Log').Text.Contains([Environment]::NewLine)) { throw 'Milestone did not clear warning in place' }
         'PASS: forward progress, duplicate rejection and minute-based inactivity notices without running a worker.'
+        foreach ($site in 'Peer','TaskIntent','Checkpoint','Catalog') {
+            $failed=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment IDENTITY.SYSTEM_INTEGRITY_FAILED $site L123",-1,'',$false,'')
+            $null=$notify.Invoke($window,@($failed))
+            Invoke-WindowEvents
+            if ($window.FindName('Headline').Text -cnotmatch 'SYSTEM' -or !$window.FindName('Exit') -or
+                $window.FindName('Approve') -or $window.FindName('ReviewLocalOnly') -or $window.FindName('OpenReport')) {
+                throw 'SYSTEM verification must stop without retrying or offering a result'
+            }
+            if ($site -eq 'Peer') { Save-ConsoleScreen 'SystemVerification' }
+        }
+        'PASS: SYSTEM verification refusals explain the stop without continuing the failed session.'
         foreach ($stage in 'WorkerConnect','WorkerHandshake','WorkerChecks') {
             $fault=[WinPCInfo.EngineUpdate]::new('Failed',"Assessment FIRMWARE.PRIVILEGE_TIMED_OUT $stage L123", -1,'',$false,'')
             $null=$notify.Invoke($window,@($fault))

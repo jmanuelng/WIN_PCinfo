@@ -195,12 +195,15 @@ public partial class MainWindow
     private void Failure()
     {
         bool timeout = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_TIMED_OUT ", System.StringComparison.Ordinal);
+        bool systemIntegrity = failure.StartsWith("Assessment IDENTITY.SYSTEM_INTEGRITY_FAILED ", System.StringComparison.Ordinal);
         bool earlyExit = failure.StartsWith("Assessment FIRMWARE.PRIVILEGE_INTEGRITY_FAILED WorkerExit", System.StringComparison.Ordinal);
         bool inspectSystem = !engine.IsDemo && engine.Blocker.Length == 0 &&
             failure.StartsWith("Cleanup SYSTEM.", System.StringComparison.Ordinal) &&
             string.Equals(folder, engine.DefaultFolder, System.StringComparison.OrdinalIgnoreCase);
         var (title, reason) = failure switch
         {
+            _ when systemIntegrity => (T("SYSTEM verification failed", "Falló la verificación de SYSTEM"),
+                SystemIntegrityMessage()),
             _ when earlyExit => (T("Administrator process closed", "Se cerró el proceso de administrador"),
                 T("The process exited before it connected. Ask IT to check Windows application and script policy. Keep security settings in place.",
                     "El proceso terminó antes de conectarse. Pide a TI que revise las directivas de aplicaciones y scripts sin cambiar la seguridad.")),
@@ -245,6 +248,29 @@ public partial class MainWindow
             Actions.Children.Add(ActionButton("ChangeOptions", T("Change options", "Editar opciones"),
                 () => { failure = ""; Go(Page.Options); }, true));
         Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close, !timeout && failure != "Folder"));
+    }
+
+    private string SystemIntegrityMessage()
+    {
+        string stage = failure.Split(' ')[2] switch
+        {
+            "Plan" or "Operation" or "Parameters" or "Payload" or "Executable" =>
+                T("The app could not verify the approved SYSTEM check.",
+                  "La aplicación no pudo verificar la comprobación aprobada de SYSTEM."),
+            "Setup" or "Broker" or "TaskIntent" or "TaskStart" or "Connection" =>
+                T("The app could not verify startup of the SYSTEM check.",
+                  "La aplicación no pudo verificar el inicio de la comprobación de SYSTEM."),
+            "Hello" or "Peer" =>
+                T("The app could not verify the identity of the SYSTEM process.",
+                  "La aplicación no pudo verificar la identidad del proceso de SYSTEM."),
+            "Request" or "Read" or "Checkpoint" =>
+                T("The app could not verify a message from the SYSTEM process.",
+                  "La aplicación no pudo verificar un mensaje del proceso de SYSTEM."),
+            _ => T("The app could not verify the SYSTEM result.",
+                   "La aplicación no pudo verificar el resultado de SYSTEM.")
+        };
+        return stage + " " + T("The assessment stopped. Keep the folder private and share only the support reference below with IT.",
+            "La evaluación se detuvo. Mantén la carpeta privada y comparte solo la referencia de soporte con TI.");
     }
 
     private string PrivilegeTimeoutMessage()

@@ -279,6 +279,17 @@ function Invoke-ConsoleRecovery([string]$Destination,
     $reply
 }
 
+function Get-ConsoleSystemIntegrityReference($State) {
+    $stage = $State['ConsoleSystemStop']
+    if ($stage -isnot [string] -or $stage -cnotin @(
+        'Plan','Operation','Parameters','Payload','Executable','Setup','Broker','TaskIntent','TaskStart',
+        'Connection','Hello','Peer','Request','Read','Checkpoint','Envelope','Catalog','Field','Provider','AppLocker'
+    )) { return 'Unclassified' }
+    $line = $State['ConsoleSystemLine']
+    if ($line -is [int] -and $line -gt 0 -and $line -lt 1000000) { return "$stage L$line" }
+    $stage
+}
+
 function Get-ConsoleCleanupReference($Terminal, $State) {
     $code = [string]$Terminal.reasonCode
     if ($State.ContainsKey('ConsoleCleanupReason')) { $code = [string]$State['ConsoleCleanupReason'] }
@@ -505,7 +516,10 @@ function Invoke-ConsoleRun {
                     $script:failure += ' ' + $stopStage
                 }
             }
-            if ($transport.State.ContainsKey('ConsoleFailureLine')) {
+            if ($code -ceq 'IDENTITY.SYSTEM_INTEGRITY_FAILED') {
+                $script:failure += ' ' + (Get-ConsoleSystemIntegrityReference $transport.State)
+            }
+            elseif ($transport.State.ContainsKey('ConsoleFailureLine')) {
                 $script:failure += ' L' + [int]$transport.State.ConsoleFailureLine
             }
         }

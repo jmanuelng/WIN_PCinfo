@@ -1967,6 +1967,7 @@ function Invoke-SystemCollectionPlan {
     $brokerReleaseVerified = $false
     $expectedWorkerId = 0
     $workerIdentityHandle = $null
+    $verificationStep = 'Setup'
     $failureStage = 'SETUP'
     $peerVerified = $false
     $assessmentEvidenceCrossed = $false
@@ -2022,6 +2023,7 @@ function Invoke-SystemCollectionPlan {
         if ($null -ne $PrivilegeChannel) {
             $brokerActivationStarted=$true
             $PrivilegeChannel.Activated=$true
+            $verificationStep = 'Broker'
             $failureStage='BROKER_PROTOCOL'
             Write-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -Json (@{kind='ActivateSystemPlan';configuration=$configuration}|ConvertTo-Json -Compress -Depth 5) -MaximumBytes 16384 -CancellationToken $deadline.Token
             $ready=Read-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -MaximumBytes 16384 -CancellationToken $deadline.Token
@@ -2030,6 +2032,7 @@ function Invoke-SystemCollectionPlan {
                 $ready.activationSid -isnot [string] -or $ready.activationSid.Length -gt 184 -or
                 $ready.activationSid -cnotmatch '^S-1-[0-9-]+$') { throw 'The SYSTEM broker rejected activation.' }
             if (-not $validationFixture) {
+                $verificationStep = 'TaskIntent'
                 $service=New-Object -ComObject 'Schedule.Service'; $service.Connect()
                 $definition=New-SystemCollectionTaskDefinition -Service $service -TaskName $taskName -Executable $approvedExecutable -EncodedWorker $startInfo.ArgumentList[4] -WorkingDirectory $PSHOME
                 $journalVariable=Get-Variable -Name AssessmentRunJournalPath -Scope Script -ErrorAction SilentlyContinue
@@ -2037,6 +2040,7 @@ function Invoke-SystemCollectionPlan {
                 Register-SystemCollectionTaskOwnership -JournalPath $journalVariable.Value -TaskName $taskName -Definition $definition -ActivationSid $ready.activationSid
                 $brokerIntentRecorded=$true
             }
+            $verificationStep = 'TaskStart'
             Write-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -Json '{"kind":"SystemActivationAuthorized"}' -MaximumBytes 16384 -CancellationToken $deadline.Token
             $activated=(Read-BoundedCollectionChannelFrame -Stream $PrivilegeChannel.Stream -MaximumBytes 16384 -CancellationToken $deadline.Token)|ConvertFrom-Json -Depth 3
             if ($activated.kind -ceq 'SystemReleased' -and @($activated.PSObject.Properties).Count -eq 3 -and
@@ -2064,7 +2068,9 @@ function Invoke-SystemCollectionPlan {
                 -InitiatingSid $initiatingSid
         }
 
+        $verificationStep = 'Connection'
         $null = $server.WaitForConnectionAsync($deadline.Token).GetAwaiter().GetResult()
+        $verificationStep = 'Hello'
         $failureStage = 'PEER_IDENTITY'
         $clientProcessId = [WinPCInfo.PrivilegedCollectionPlan.PipePeer]::GetClientProcessId($server)
         $hello = (Read-BoundedCollectionChannelFrame -Stream $server `
@@ -2084,6 +2090,7 @@ function Invoke-SystemCollectionPlan {
         }
         # Identification is based on the last frame read, and never trusts the
         # hello's own SID or Job claims as the source of kernel authority.
+        $verificationStep = 'Peer'
         $admittedWorker=Get-SystemCollectionWorkerPeer -Server $server -OwnedJob $ownedJob `
             -ExpectedExecutable $approvedExecutable -ExpectedDigest $executableDigest `
             -ExpectedSid $(if ($validationFixture) { $initiatingSid } else { 'S-1-5-18' }) `
@@ -2107,6 +2114,7 @@ function Invoke-SystemCollectionPlan {
             $resultContext.ObservedExecutionContext = 'LocalSystem'
         }
 
+        $verificationStep = 'Request'
         $failureStage = 'EXECUTION'
         $request = [pscustomobject][ordered]@{
             kind = 'ExecuteSystemPlan'
@@ -2125,6 +2133,7 @@ function Invoke-SystemCollectionPlan {
         # representation on the admitted peer's pipe before granting time.
         $completed = 0
         while ($true) {
+            $verificationStep = 'Read'
             $failureStage = 'RESULT_READ'
             $resultJson = Read-BoundedCollectionChannelFrame -Stream $server `
                 -MaximumBytes ([int] $policy.channel.maximumMessageUtf8Bytes) `
@@ -2132,6 +2141,7 @@ function Invoke-SystemCollectionPlan {
             $failureStage = 'RESULT_PROTOCOL'
             $deadline.Token.ThrowIfCancellationRequested()
             if (-not $resultJson.StartsWith('{"kind":"SystemProgress"', [StringComparison]::Ordinal)) { break }
+            $verificationStep = 'Checkpoint'
             $completed++
             $expected = '{"kind":"SystemProgress","nonce":"' + $nonce + '","planDigest":"' + $PlanDigest + '","completed":' + $completed + '}'
             if ($completed -gt 10 -or -not $resultJson.Equals($expected, [StringComparison]::Ordinal)) {
@@ -2147,6 +2157,7 @@ function Invoke-SystemCollectionPlan {
         # protocol corruption, not ordinary worker loss, and therefore closes
         # the run's integrity boundary.
         $failureStage = 'RESULT_PROTOCOL'
+        $verificationStep = 'Envelope'
         $result = $resultJson | ConvertFrom-Json -Depth 10
         $resultNames = @($result.PSObject.Properties.Name)
         $resultOperation = @($result.operations)[0]
@@ -2177,6 +2188,7 @@ function Invoke-SystemCollectionPlan {
         $providerAvailable = if([string]$resultOperation.providerState -eq 'Complete'){
             [bool]$resultOperation.providerAvailable
         }else{$null}
+        $verificationStep = 'Catalog'
         $knownCatalogIds = @($policy.operations[0].policyResultCatalogs | ForEach-Object catalogId)
         if ([string] $resultOperation.policyCatalogId -notin (@('') + $knownCatalogIds)) {
             throw 'The SYSTEM result selected an unknown Policy CSP catalog.'
@@ -2185,6 +2197,7 @@ function Invoke-SystemCollectionPlan {
         foreach ($fieldDefinition in @(Get-SystemPolicyResultFieldDefinitions -Policy $policy)) {
             $fieldDefinitions[[string] $fieldDefinition.fieldId] = $fieldDefinition
         }
+        $verificationStep = 'Field'
         $parsedFields = [Collections.Generic.List[object]]::new()
         $seenFieldIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($fieldResult in @($resultOperation.fields)) {
@@ -2258,6 +2271,7 @@ function Invoke-SystemCollectionPlan {
                 $null -ne $_.value
             }).Count -eq 0
         }
+        $verificationStep = 'Provider'
         $stateMachineAccepted = if($providerState -eq 'Denied'){
             [string]::IsNullOrEmpty($catalogId) -and
                 (& $allFieldsMatch 'Denied' 'POLICY.MDM_PROVIDER_QUERY_DENIED')
@@ -2286,6 +2300,7 @@ function Invoke-SystemCollectionPlan {
         if(-not $stateMachineAccepted){
             throw 'The SYSTEM result contains a contradictory provider, catalog, or field state.'
         }
+        $verificationStep = 'AppLocker'
         if(-not (Test-SystemAppLockerCspResult $resultOperation.appLockerCsp)){
             throw 'The SYSTEM AppLocker result failed its closed schema.'
         }
@@ -2319,6 +2334,9 @@ function Invoke-SystemCollectionPlan {
         }
     }
     catch {
+        # Retain the coordinator location before nested cleanup catches replace $_.
+        # Do not relay exception text, worker input or Windows identity information.
+        $verificationLine = if ($null -ne $_.InvocationInfo) { [int]$_.InvocationInfo.ScriptLineNumber } else { 0 }
         $attemptCompletedAt = [System.DateTimeOffset]::UtcNow
         $workerExited = $false
         if ($failureStage -eq 'RESULT_READ' -and $null -ne $worker) {
@@ -2331,6 +2349,10 @@ function Invoke-SystemCollectionPlan {
         $reasonCode = [string] $disposition.reasonCode
         $coverageState = [string] $disposition.coverageState
         $runIntegrityCompromised = [bool] $disposition.runIntegrityCompromised
+        if ($runIntegrityCompromised -and $null -ne $desk) {
+            $desk.Value.State.ConsoleSystemStop = $verificationStep
+            $desk.Value.State.ConsoleSystemLine = $verificationLine
+        }
         if ($failureStage -eq 'ACTIVATION') {
             $activationCleanupUnverified =
                 $_.Exception.Data.Contains('SystemTaskCleanupUnverified')
