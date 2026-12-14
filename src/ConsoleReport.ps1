@@ -195,6 +195,7 @@ function Test-ConsoleReportBinding {
         $legacy = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.1, English.')
         $inputs = @{
             LegacyCoverageText = $legacy
+            PriorEvidenceLabels = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.3, English.')
             PriorPrintLayout = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.2, English.')
             FirmwarePolicy = Get-FirmwareReadinessPolicy -ConvertFromJsonCommand $convert
             IdentityEnrollmentPolicy = Get-IdentityEnrollmentPolicy -ConvertFromJsonCommand $convert
@@ -391,17 +392,22 @@ article summary .badge{margin-right:.5rem}
 }
 function New-ConsoleReportHtml {
     param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')][string]$Language,$ServicePolicy,
-        [switch]$LegacyCoverageText,[switch]$PriorPrintLayout)
+        [switch]$LegacyCoverageText,[switch]$PriorPrintLayout,[switch]$PriorEvidenceLabels)
     $prior = $LegacyCoverageText -or $PriorPrintLayout
+    $clarify = !$prior -and !$PriorEvidenceLabels
 
     function Label([string]$English,[string]$Spanish) {
         if ($Language -eq 'es') { $Spanish } else { $English }
     }
     function Enc([string]$Value) { [Net.WebUtility]::HtmlEncode($Value) }
     $facts = @{}
+    $absentFields = @{}
+    $unindexed = 0
     $origins = @{}
     foreach ($source in $Record.provenance) { $origins[$source.provenanceId] = $source }
     foreach ($item in $Record.observations) {
+        if ($item.valueState -eq 'ObservedAbsent') { $absentFields[$item.fieldId] = $true }
+        if ($item.fieldId -eq 'field:network.adapter.interface-index' -and $item.valueState -eq 'SourceReportedUnknown') { $unindexed++ }
         if ($item.valueState -ne 'ObservedValue') { continue }
         if (-not $facts.ContainsKey($item.fieldId)) {
             $facts[$item.fieldId] = [Collections.Generic.List[object]]::new()
@@ -448,6 +454,15 @@ function New-ConsoleReportHtml {
     $build = Fact 'field:device.windows.build'
     $drive = Fact 'field:resource.mapped-drive.local-name'
     $vpn = Fact 'field:network.vpn.name'
+    function ResourceSummary($Value, $Field, $Scope) {
+        if ($clarify -and !$Value -and $absentFields[$Field] -and
+            @($Record.coverage | Where-Object { $_.scopeId -eq $Scope -and $_.state -eq 'Complete' }).Count -eq 1) {
+            return Label 'None observed' 'No se observó ninguno'
+        }
+        ShowValue $Value
+    }
+    $driveSummary = ResourceSummary $drive 'field:resource.mapped-drive.local-name' 'scope:resource.mapped-drives'
+    $vpnSummary = ResourceSummary $vpn 'field:network.vpn.name' 'scope:network.vpn-components'
     $av = Fact 'field:policy.defender.running-mode'
     $mdm = Fact 'field:device.mdm-bridge.provider-available'
 
@@ -530,6 +545,12 @@ function New-ConsoleReportHtml {
         }
     }
 
+    # Attribute skipped HTTP to WPAD only for a uniform, recorded route failure.
+    $wpadGap = $clarify -and $serviceView -and $http -gt 0 -and $http -eq $missingProxy -and
+        @($Record.coverage | Where-Object {
+            $_.scopeId -eq 'scope:connectivity.proxy' -and $_.PSObject.Properties['reasonCode'] -and
+            $_.reasonCode -ceq 'CONNECTIVITY.PROXY_WPAD_NOT_FOUND'
+        }).Count -eq 1
     $denied = @($Record.coverage | Where-Object state -eq 'Denied').Count
     $gaps = @($Record.coverage | Where-Object state -notin @('Complete','NotApplicable')).Count
     $heading = if ($native) { Label 'Keep the Entra join. Verify management.' 'Conservar la unión a Entra y validar la administración' }
@@ -643,7 +664,9 @@ function New-ConsoleReportHtml {
             if (-not $registrations.Contains($group)) {
                 $registrations[$group] = @{ technology = (Readable ($family -replace '^software\.','')) }
             }
-            $registrations[$group][$field] = $value
+            if (!$clarify -or $item.valueState -eq 'ObservedValue') {
+                $registrations[$group][$field] = $value
+            }
         }
     }
     $ordinal = 0
@@ -729,6 +752,26 @@ function New-ConsoleReportHtml {
                 'POLICY.WINRM_LISTENER_READ_FAILED' { Label 'Windows could not read the listener configuration. Runtime status is unknown.' 'Windows no pudo leer la configuración de escucha. Se desconoce su estado en ejecución.' }
             }
         }
+        if ($clarify) {
+            if ($wpadGap -and $key -eq 'connectivity.http' -and $reason -eq 'CONNECTIVITY.PREREQUISITE_NOT_COMPLETED') {
+                $detail = Label 'HTTP was skipped because Windows could not discover a proxy configuration URL. Service access remains unverified.' 'Se omitió HTTP porque Windows no pudo detectar una URL de configuración del proxy. Falta verificar el acceso a los servicios.'
+            }
+            if ($key -eq 'device.work-school-registration-context' -and $entra -eq 'EntraJoined' -and
+                $reason -eq 'COLLECTION.IDENTITY_SOURCE_UNAVAILABLE') {
+                $detail = Label 'The Entra device join cannot establish whether this user has separate work or school accounts. Verify them in Windows Settings under Accounts.' 'La unión del dispositivo a Entra no confirma si el usuario tiene otras cuentas profesionales o educativas. Verifícalas en Cuentas en la configuración de Windows.'
+            }
+            if ($key -eq 'network.adapters' -and $reason -eq 'NETWORK.ADAPTER_INDEX_UNAVAILABLE' -and $unindexed) {
+                $indexed = if ($facts.ContainsKey('field:network.adapter.interface-index')) { $facts['field:network.adapter.interface-index'].Count } else { 0 }
+                $detail = (Label "Adapters with an index · $indexed of $($indexed+$unindexed). " "Adaptadores con índice · $indexed de $($indexed+$unindexed). ") + $detail
+            }
+            if ($key -eq 'policy.winrm.listener' -and $reason -eq 'POLICY.WINRM_LISTENER_ENABLED_ABSENT') {
+                $port = Fact 'field:policy.winrm.listener-port'
+                $transport = Fact 'field:policy.winrm.listener-transport'
+                if ($port -and $transport) {
+                    $detail = (Label "Local configuration · $transport · $port. " "Configuración local · $transport · $port. ") + $detail
+                }
+            }
+        }
         if ($detail) { $reason = (Enc $detail) + '<br><small>' + $reason + '</small>' }
         $panel.checks.Add('<tr data-c="' + $ordinal + '"><th scope="row">' + (Readable $key) +
             '</th><td>' + $state + '</td><td>' + $reason + '</td></tr>')
@@ -743,6 +786,7 @@ function New-ConsoleReportHtml {
         Label 'Certificate inventory unavailable' 'Inventario de certificados no disponible'
     } else { (Label "Observed certificate matches · $certs" "Coincidencias de certificados observadas · $certs") }
     function Inventory {
+        $unnamed = 0
         $columns = @(
             (Label 'Application' 'Aplicación')
             (Label 'Version' 'Versión')
@@ -756,6 +800,13 @@ function New-ConsoleReportHtml {
         $entries = foreach ($entry in $registrations.Values) {
             $cells = foreach ($property in 'display-name','version','publisher','registration-context','technology','architecture','registry-view') {
                 $v = $entry[$property]
+                if ($clarify -and $property -eq 'display-name' -and !$v) {
+                    $unnamed++
+                    # IDs are encoded observation text, never inferred product names.
+                    if ($entry['registration-id']) { $v = (Label 'Registry ID' 'ID de registro') + ' · ' + $entry['registration-id'] }
+                    elseif ($entry['product-code']) { $v = (Label 'Product code' 'Código de producto') + ' · ' + $entry['product-code'] }
+                    elseif ($entry['package-full-name']) { $v = (Label 'Package' 'Paquete') + ' · ' + $entry['package-full-name'] }
+                }
                 if ($property -eq 'publisher' -and !$v -and $entry['publisher-id']) {
                     $v = 'ID · ' + $entry['publisher-id']
                 }
@@ -765,7 +816,7 @@ function New-ConsoleReportHtml {
             '<tr>' + ($cells -join '') + '</tr>'
         }
         @"
-<div class="row inventory"><h3>$appSummary</h3>
+<div class="row inventory"><h3>$appSummary</h3>$(if ($unnamed) { '<small>' + (Label "Without a display name · $unnamed. Identifiers are shown where available." "Sin nombre para mostrar · $unnamed. Se muestran los identificadores disponibles.") + '</small>' })
 <div id="filters" class="controls" hidden>
 <select id="scopeFilter" aria-label="$($columns[3])"><option value="">$(Label 'All scopes' 'Todos los ámbitos')</option></select>
 <select id="techFilter" aria-label="$($columns[4])"><option value="">$(Label 'All technologies' 'Todas las tecnologías')</option></select>
@@ -813,7 +864,9 @@ function New-ConsoleReportHtml {
                 '</th><th>' + (Label 'Windows route and HTTP' 'Ruta de Windows y HTTP') +
                 '</th></tr></thead><tbody>' + ($serviceRows -join '') + '</tbody></table></div>'
             if ($missingProxy) {
-                if ($LegacyCoverageText) {
+                if ($wpadGap) {
+                    '<p class="note gap">' + (Label 'Windows could not discover a proxy configuration URL (WPAD). No HTTP request was sent. Confirm with the network team whether this network uses automatic discovery or another approved route.' 'Windows no pudo detectar una URL de configuración del proxy (WPAD). No se enviaron solicitudes HTTP. Confirma con el equipo de redes si se usa la detección automática u otra ruta autorizada.') + '</p>'
+                } elseif ($LegacyCoverageText) {
                     '<p class="note gap">' + (Label 'HTTP skipped where the Windows proxy route could not be confirmed. Automatic discovery and proxy scripts are not run.' 'Se omitió HTTP donde no se pudo confirmar la ruta del proxy de Windows. No se ejecutan la detección automática ni los scripts de proxy.') + '</p>'
                 } else {
                     '<p class="note gap">' + (Label 'HTTP skipped where the Windows proxy route could not be confirmed. See collection coverage for details.' 'Se omitió HTTP donde no se pudo confirmar la ruta del proxy de Windows. Consulta los detalles en la cobertura de recopilación.') + '</p>'
@@ -873,7 +926,7 @@ function New-ConsoleReportHtml {
     $rows = @(
         Row 6 $(if ($drive) {0} else {2}) `
             (Label 'Prove first-day access' 'Verificar el acceso del primer día') `
-            "$(Label 'Mapped drive' 'Unidad asignada') · $(ShowValue $drive) &nbsp; · &nbsp; VPN · $(ShowValue $vpn)" `
+            "$(Label 'Mapped drive' 'Unidad asignada') · $driveSummary &nbsp; · &nbsp; VPN · $vpnSummary" `
             (Label 'A mapping cannot prove access. VPN and certificate dependencies need a separate test.' 'La asignación no confirma el acceso. Hay que probar por separado las dependencias de VPN y certificados.') `
             (Label 'Network team + user' 'Redes y usuario') `
             (Label 'Sign in from home on a pilot PC. Open a test file from the required share and test any required printer. Keep a fallback device.' 'Iniciar sesión desde casa en un equipo piloto. Abrir un archivo de prueba en el recurso requerido y probar las impresoras necesarias. Conservar un equipo de respaldo.') `
@@ -967,6 +1020,24 @@ function New-ConsoleReportHtml {
 </style>
 '@
     }
+    if ($clarify) {
+        # Match the specificity of the overview's small-text rule on screen and in print.
+        $style += @'
+<style>
+#brief .print-note,#brief .print-mode{display:none}
+@media print {
+ body:not(.summary):not(.evidence) #brief .print-note{display:block}
+ body.summary #brief .short-label,body.evidence #brief .full-label{display:block}
+ /* The summary has no evidence tables to keep with a section heading. */
+ body.summary #rows article{margin:0;padding:.42rem .6rem;break-inside:avoid}
+ body.summary #rows .intro,body.summary #rows h2{break-after:auto}
+ body.summary #rows h2{font-size:1.05rem}
+ body.summary #plan{margin:.9rem 0 0}
+ body.summary #plan p,body.summary #plan ol,body.summary #plan h3{margin-block:.45rem}
+}
+</style>
+'@
+    }
     $html = @"
 <!doctype html>
 <html lang="$Language" data-review="console-b">
@@ -988,7 +1059,10 @@ $(Get-ConsoleReportStyle)
 <h1>$(ShowValue (Fact 'field:device.manufacturer')) $(ShowValue (Fact 'field:device.model'))</h1><p>Windows · $(ShowValue $ed) · $(ShowValue $build) &nbsp; · &nbsp; $join</p>
 <div class="controls"><b>$(Label 'Observations' 'Observaciones') · $($Record.observations.Count)</b><span>$(Label 'Collection scopes' 'Ámbitos de recopilación') · $($Record.coverage.Count)</span><a href="#area5">$appSummary</a></div>
 <small>$network · $coverageSummary$reasonsLink</small>
-<small>$(Label 'One device. Tenant assignments and cloud reporting remain unverified.' 'Un equipo. Las asignaciones del inquilino y la telemetría en la nube siguen sin verificar.')</small>$(if (!$prior) { '<small class="print-note">' + (Label 'Consultant report · For individual fields and source records, open the protected report and select Print all evidence.' 'Informe de consultoría · Para consultar los campos y las fuentes, abre el informe protegido y selecciona Imprimir toda la evidencia.') + '</small>' })
+<small>$(Label 'One device. Tenant assignments and cloud reporting remain unverified.' 'Un equipo. Las asignaciones del inquilino y la telemetría en la nube siguen sin verificar.')</small>$(if (!$prior) { '<small class="print-note">' + (Label 'Consultant report · For individual fields and source records, open the protected report and select Print all evidence.' 'Informe de consultoría · Para consultar los campos y las fuentes, abre el informe protegido y selecciona Imprimir toda la evidencia.') + '</small>' })$(if ($clarify) {
+    '<small class="print-mode short-label">' + (Label 'Summary report · See the protected report for coverage and individual records.' 'Resumen · Consulta la cobertura y los registros individuales en el informe protegido.') + '</small>' +
+    '<small class="print-mode full-label">' + (Label 'Full evidence report · Includes individual observations and the technical appendix.' 'Informe con toda la evidencia · Incluye las observaciones individuales y el anexo técnico.') + '</small>'
+})
 </section>
 <div id="tools" hidden tabindex="-1">
 <div class="controls">

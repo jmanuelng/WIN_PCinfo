@@ -322,6 +322,8 @@ try {
                 $matrix=$web.ExecuteScriptAsync(@'
 (() => {
   document.querySelector('#areas a[href="#area7"]').click();
+  const labels=document.querySelectorAll('#brief .print-note,#brief .print-mode');
+  if (labels.length!==3 || Array.from(labels).some(label=>getComputedStyle(label).display!=='none')) return false;
   const table=document.getElementById('services');
   if (!table || table.tBodies[0].rows.length !== 6 || !table.getClientRects().length) return false;
   const rows=Array.from(table.tBodies[0].rows);

@@ -1,7 +1,7 @@
 {
   "kind": "ControlledAssessmentClosedDiskWriterInventory",
   "version": "1.2.0",
-  "candidateSha256": "bb60dcd7663875e1b26731ecc75376f2fb15d7a539b8c7ba33287f40548e06a8",
+  "candidateSha256": "8a3e7658b698c286afe47f3ddd2197497b324ad31b9f63ebe53d482c1faef433",
   "harnessSha256": "24419552407d554ad409197fa5e7744505b35cffd89af118c1c983b3267a2e86",
   "scope": "OrdinaryControlledAssessmentWpfViewingAndFinitePrivilegedFaultWitnesses",
   "writers": [
@@ -39,7 +39,7 @@
     },
     {
       "path": "tests/ConnectivitySourceAdapters.ps1",
-      "sha256": "5e0f2c518b638db7029d9fbe81e617017de8098def6835f3339e0233c9d1b4f5"
+      "sha256": "91e6deb3d7f98146be0fac1facf745fa1a398c06f066986064c7585bab8868e6"
     },
     {
       "path": "tests/IdentitySourceAdapters.ps1",

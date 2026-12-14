@@ -1239,11 +1239,12 @@ function New-DeviceReadinessReportBytes {
         [Parameter()][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceReportSha256,
         [Parameter()][ValidateSet('', 'en', 'es')][string] $ConsoleReportLanguage = '',
         [switch] $LegacyCoverageText,
-        [switch] $PriorPrintLayout
+        [switch] $PriorPrintLayout,
+        [switch] $PriorEvidenceLabels
     )
 
     # Prior reports must be reconstructed exactly for protected reopening.
-    $renderer = if ($LegacyCoverageText) { 'assessment-report/1.1.1' } elseif ($PriorPrintLayout) { 'assessment-report/1.1.2' } else { 'assessment-report/1.1.3' }
+    $renderer = if ($LegacyCoverageText) { 'assessment-report/1.1.1' } elseif ($PriorPrintLayout) { 'assessment-report/1.1.2' } elseif ($PriorEvidenceLabels) { 'assessment-report/1.1.3' } else { 'assessment-report/1.1.4' }
     if (($DerivationKind -ne 'Original') -ne (-not [string]::IsNullOrEmpty($SourceReportSha256))) {
         throw 'A derived report requires its source report digest; an original report cannot claim a source report.'
     }
@@ -2232,7 +2233,7 @@ $crossDomainSection
         '</p>(?=\s*(?:<(?:p|h[1-6]|ul|ol|dl|div|details|section|aside|nav|table)\b|</(?:body|div|section|header|main)>))'
     )){$html=[regex]::Replace($html,$pattern,'')}
     if ($ConsoleReportLanguage) {
-        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy -LegacyCoverageText:$LegacyCoverageText -PriorPrintLayout:$PriorPrintLayout
+        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy -LegacyCoverageText:$LegacyCoverageText -PriorPrintLayout:$PriorPrintLayout -PriorEvidenceLabels:$PriorEvidenceLabels
     }
     # Return the bounded buffer as one value. Enumerating each byte through
     # PowerShell created a boxed pipeline object per byte and a second buffer.

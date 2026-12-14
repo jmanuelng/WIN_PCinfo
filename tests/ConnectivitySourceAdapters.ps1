@@ -131,6 +131,8 @@ function Assert-ConnectivitySourceReport {
         Assert-Equal 6 $State.WindowsLookups 'resolve only the six approved destinations'
         Assert-Equal $true $console.Contains('CONNECTIVITY.PROXY_WPAD_NOT_FOUND') 'preserve the discovery reason'
         Assert-Equal $true $console.Contains('Windows could not discover') 'explain the route gap'
+        Assert-Equal $true $console.Contains('No HTTP request was sent. Confirm with the network team') 'WPAD advice stays beside the matrix'
+        Assert-Equal $true $console.Contains('HTTP was skipped because Windows could not discover a proxy configuration URL') 'missing route is not a failed HTTP response'
         Assert-Equal 6 @($items|Where-Object value -eq 'NotAttempted').Count 'no direct HTTP fallback'
     }
     if($Scenario -eq 'AutomaticProxy'){

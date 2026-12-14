@@ -54,6 +54,8 @@ $inputs = @{
 }
 
 
+$originalPrint = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -PriorEvidenceLabels @inputs
+Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $originalPrint) '1.1.3 original print labels remain readable'
 $previousLayout = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -PriorPrintLayout @inputs
 Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $previousLayout) '1.1.2 reports remain readable'
 $preview = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -LegacyCoverageText @inputs
@@ -116,7 +118,7 @@ foreach ($lang in 'en','es') {
     $report = New-DeviceReadinessReportBytes -Record $variant -ConsoleReportLanguage $lang @inputs
     $text = [Text.Encoding]::UTF8.GetString($report)
     $contract = Test-AssessmentReportContract -ReportBytes $report -Record $variant -ExpectUnicode $true
-    Assert-Equal $true $text.Contains('renderer assessment-report/1.1.3') 'consultant print layout has a distinct rendering identity'
+    Assert-Equal $true $text.Contains('renderer assessment-report/1.1.4') 'clarified evidence layout has a distinct rendering identity'
     Assert-Equal $true $contract.verified 'reviewed code and text-only observation accepted'
     Assert-Equal $true $text.Contains([Net.WebUtility]::HtmlEncode($attack)) 'hostile markup stays text'
     Assert-Equal $false $text.Contains($attack) 'no raw HTML from observed fields'
@@ -192,6 +194,45 @@ foreach ($index in 0..($catalog.coverage.Count-1)) {
 
 Assert-Equal $false $book.Contains('A hybrid device cannot convert') 'unknown join must not receive hybrid guidance'
 Assert-Equal $true $book.Contains('Establish the current join state') 'missing join prompts verification before reset'
+$limits = $catalog | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40 -DateKind String
+$limits.observations += @(
+    foreach ($row in @(
+        ,@('software:3','software.registry.registration-id','ObservedValue',$attack)
+        ,@('software:3','software.registry.display-name','SourceReportedUnknown',$null)
+        ,@('software:3','software.registry.publisher','SourceReportedUnknown',$null)
+        ,@('software:4','software.msi.product-code','ObservedValue','Fixture-Product')
+        ,@('device:primary','resource.mapped-drive.local-name','ObservedAbsent',$null)
+        ,@('device:primary','network.vpn.name','ObservedAbsent',$null)
+        ,@('device:primary','device.entra-registration.type','ObservedValue','EntraJoined')
+        ,@('device:primary','policy.winrm.listener-port','ObservedValue',5986)
+        ,@('device:primary','policy.winrm.listener-transport','ObservedValue','HTTPS')
+        ,@('adapter:0','network.adapter.interface-index','ObservedValue',5)
+        ,@('adapter:1','network.adapter.interface-index','SourceReportedUnknown',$null)
+    )){
+        [pscustomobject]@{subjectId='subject:'+$row[0];fieldId='field:'+$row[1];valueState=$row[2];value=$row[3];provenanceId='provenance:fixture'}
+    }
+)
+$limits.coverage += @(
+    [pscustomobject]@{scopeId='scope:resource.mapped-drives';state='Complete'}
+    [pscustomobject]@{scopeId='scope:network.vpn-components';state='Partial';reasonCode='NETWORK.VPN_PARTIAL'}
+    [pscustomobject]@{scopeId='scope:device.work-school-registration-context';state='Unavailable';reasonCode='COLLECTION.IDENTITY_SOURCE_UNAVAILABLE'}
+    [pscustomobject]@{scopeId='scope:policy.winrm.listener';state='Partial';reasonCode='POLICY.WINRM_LISTENER_ENABLED_ABSENT'}
+    [pscustomobject]@{scopeId='scope:network.adapters';state='Partial';reasonCode='NETWORK.ADAPTER_INDEX_UNAVAILABLE'}
+)
+$limitsHtml=New-ConsoleReportHtml -Record $limits -TechnicalHtml '<body></body>' -Language en
+$list=[regex]::Match($limitsHtml,'(?s)<table id="inventory">.*?</table>').Value
+foreach($item in @(('Registry ID · '+[Net.WebUtility]::HtmlEncode($attack)),'Product code · Fixture-Product','Package · Fixture_1234')){
+    Assert-Equal $true $list.Contains($item) 'use a labelled registration identifier when the display name is missing'
+}
+Assert-Equal $false $list.Contains('SourceReportedUnknown') 'unknown machine tokens stay in raw evidence'
+Assert-Equal $false $limitsHtml.Contains($attack) 'fallback IDs cannot become executable markup'
+foreach($phrase in 'Without a display name · 3','Mapped drive · None observed','VPN · Unknown','separate work or school accounts','HTTPS · 5986','Adapters with an index · 1 of 2'){
+    Assert-Equal $true ([Net.WebUtility]::HtmlDecode($limitsHtml)).Contains($phrase) $phrase
+}
+$limitsEs=[Net.WebUtility]::HtmlDecode((New-ConsoleReportHtml -Record $limits -TechnicalHtml '<body></body>' -Language es))
+foreach($phrase in 'Sin nombre para mostrar · 3','Código de producto · Fixture-Product','Adaptadores con índice · 1 de 2'){
+    Assert-Equal $true $limitsEs.Contains($phrase) $phrase
+}
 $initial = $catalog.observations
 foreach ($domainState in 'Workgroup','DomainJoined') {
     $catalog.observations = @($initial) + @(
