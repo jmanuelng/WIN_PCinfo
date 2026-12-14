@@ -3541,6 +3541,43 @@ function Test-PrivilegedCollectionOperationResult {
         $Operation.phaseId -eq $ExpectedPhaseId
 }
 
+function New-PrivilegedCollectionStartInfo {
+    param(
+        [Parameter(Mandatory)] [string]$ApprovedExecutable,
+        [Parameter(Mandatory)] [string]$InlineWorker,
+        [Parameter(Mandatory)] [bool]$ValidationFixture,
+        [Parameter(Mandatory)] [bool]$AlreadyElevated
+    )
+
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $ApprovedExecutable
+    # ShellExecute's runas verb is the Windows UAC boundary. It is selected
+    # once only for a real standard-user launch. An already-elevated token
+    # takes the direct path, and every synthetic fixture also stays direct
+    # so automated validation never displays or approves a real UAC dialog.
+    $startInfo.UseShellExecute = -not $ValidationFixture -and -not $AlreadyElevated
+    if ($startInfo.UseShellExecute) {
+        $startInfo.Verb = 'runas'
+        # Windows still presents UAC. Only the approved worker starts minimized.
+        $startInfo.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Minimized
+    }
+    else {
+        $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardError = $true
+    }
+    $startInfo.WorkingDirectory = $PSHOME
+    foreach ($argument in @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', $InlineWorker
+    )) {
+        $null = $startInfo.ArgumentList.Add($argument)
+    }
+    if (-not $startInfo.UseShellExecute) {
+        $startInfo.Environment.Clear()
+        $startInfo.Environment['SystemRoot'] = [System.Environment]::GetFolderPath('Windows')
+    }
+    $startInfo
+}
+
 function Invoke-PrivilegedCollectionPlan {
     [CmdletBinding()]
     param(
@@ -3818,28 +3855,8 @@ function Invoke-PrivilegedCollectionPlan {
         )
         $failureStage = 'ENCODE_WORKER'
         $inlineWorker = ConvertTo-PrivilegedCollectionInlineCommand -Source $launchWorkerSource
-        $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-        $startInfo.FileName = $approvedExecutable
-        # ShellExecute's runas verb is the Windows UAC boundary. It is selected
-        # once only for a real standard-user launch. An already-elevated token
-        # takes the direct path, and every synthetic fixture also stays direct
-        # so automated validation never displays or approves a real UAC dialog.
-        $startInfo.UseShellExecute = -not $validationFixture -and -not $alreadyElevated
-        if ($startInfo.UseShellExecute) { $startInfo.Verb = 'runas' }
-        else {
-            $startInfo.CreateNoWindow = $true
-            $startInfo.RedirectStandardError = $true
-        }
-        $startInfo.WorkingDirectory = $PSHOME
-        foreach ($argument in @(
-            '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', $inlineWorker
-        )) {
-            $null = $startInfo.ArgumentList.Add($argument)
-        }
-        if (-not $startInfo.UseShellExecute) {
-            $startInfo.Environment.Clear()
-            $startInfo.Environment['SystemRoot'] = [System.Environment]::GetFolderPath('Windows')
-        }
+        $startInfo = New-PrivilegedCollectionStartInfo -ApprovedExecutable $approvedExecutable `
+            -InlineWorker $inlineWorker -ValidationFixture $validationFixture -AlreadyElevated $alreadyElevated
         $failureStage = 'LAUNCH_WORKER'
         $deadline.Token.ThrowIfCancellationRequested()
         if ($null -ne $progressState) { $progressState.ConsoleStep = $workerStep }

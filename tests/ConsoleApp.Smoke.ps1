@@ -69,6 +69,14 @@ function Click-ConsoleButton([string]$Name) {
     $control.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     Invoke-WindowEvents
 }
+function Assert-ExitButton {
+    $exitButton=$window.FindName('Exit')
+    $label=if ($Spanish) { 'Cerrar' } else { 'Close' }
+    if (!$exitButton -or !$exitButton.IsVisible -or !$exitButton.IsEnabled -or
+        [Windows.Automation.AutomationProperties]::GetName($exitButton) -cne $label) {
+        throw 'Expected a visible, localized Close button.'
+    }
+}
 function Assert-ReviewDestinations([bool]$Enabled) {
     if (!$window.FindName('Approve') -or !$window.FindName('Decline')) { throw 'Expected the consent page.' }
     # Inspect rendered labels, including scrollable content, before any approval.
@@ -235,6 +243,7 @@ try {
     Click-ConsoleButton Decline
     if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Decline permitted engine activity.' }
     Save-ConsoleScreen 'Declined'
+    Assert-ExitButton
     Click-ConsoleButton Restart
     Click-ConsoleButton GetStarted
     if (-not $window.FindName('Connectivity').IsChecked) { throw 'Incorrect default network choice.' }
@@ -255,6 +264,7 @@ try {
         Click-ConsoleButton ConfirmCancel
         Wait-ConsoleState { $events[-1].Kind -eq 'Cancelled' }
         Save-ConsoleScreen 'Cancelled'
+        Assert-ExitButton
         Assert-NoTemp
         'Cancellation verified'
         return
@@ -265,12 +275,18 @@ try {
         throw 'Expected four inventory coverage totals on completion.'
     }
     Save-ConsoleScreen 'Result'
+    Assert-ExitButton
     $package=$events[-1].Package
     $before=(Get-FileHash -LiteralPath $package).Hash
     Assert-NoTemp
     foreach ($pass in 1,2) {
         Click-ConsoleButton OpenReport
         Wait-ConsoleState { $events[-1].Kind -eq 'Opened' }
+        if ($window.OwnedWindows.Count -ne 1) { throw 'Expected one report owned by the app.' }
+        $display=$window.OwnedWindows[0]
+        if (!$display.IsVisible -or $display.Topmost -or $window.FindName('Headline').IsKeyboardFocused) {
+            throw 'The report must stay above the app without taking over the desktop.'
+        }
         $file=@(Get-ChildItem -LiteralPath $folder -Recurse -Force -Filter '*.view')
         if ($file.Count -ne 1) { throw 'Expected a single registered viewing artifact.' }
         $html=[IO.File]::ReadAllText($file[0].FullName)
@@ -284,7 +300,6 @@ try {
         }
         if ($DemoDenied -and $html -notmatch '(Denied|Denegados) [1-9]') { throw 'Missing admin denial coverage' }
         if ($pass -eq 1) {
-            $display=$application.Windows | Where-Object { $_ -ne $window } | Select-Object -First 1
             $web=$display.Content.CoreWebView2
             $read=$web.ExecuteScriptAsync('document.querySelector("#tools").hidden===false && document.querySelectorAll("#rows > *").length > 0')
             Wait-ConsoleState { $read.IsCompleted } 12
@@ -363,17 +378,36 @@ try {
                 if (-not $snapshot.IsCompletedSuccessfully) { throw 'Could not capture protected report.' }
             } finally { $preview.Dispose() }
         }
-        Click-ConsoleButton CloseReport
+        if ($pass -eq 1) { $display.Close() }
+        else { Click-ConsoleButton CloseReport }
         Wait-ConsoleState { $events[-1].Kind -eq 'Closed' }
+        if ($window.OwnedWindows.Count) { throw 'Report window remained open.' }
+        Assert-ExitButton
         if ($events[-1].Message -cne $inventory) { throw 'Reopened inventory summary changed.' }
         Assert-NoTemp
         if ((Get-FileHash -LiteralPath $package).Hash -ne $before) { throw 'Package changed.' }
     }
     Save-ConsoleScreen 'Reopened'
-    'Two protected view cycles verified'
+    $window.Width=$window.MinWidth
+    $window.Height=$window.MinHeight
+    Save-ConsoleScreen 'CompactResults'
+    foreach ($id in 'OpenReport','Restart','Exit') {
+        $button=$window.FindName($id)
+        $position=$button.TranslatePoint([Windows.Point]::new(0,0),$window.Content)
+        if ($position.X -lt 0 -or $position.Y -lt 0 -or
+            $position.X+$button.ActualWidth -gt $window.Content.ActualWidth -or
+            $position.Y+$button.ActualHeight -gt $window.Content.ActualHeight) {
+            throw "Result button $id requires scrolling at the minimum window size."
+        }
+    }
+    Click-ConsoleButton Exit
+    if ($window.IsVisible) { throw 'Close did not exit the app.' }
+    Assert-NoTemp
+    if ((Get-FileHash -LiteralPath $package).Hash -ne $before) { throw 'Exit changed the package.' }
+    'Two protected view cycles and Close verified'
 }
 finally {
-    $window.Close()
+    if ($window.IsVisible) { $window.Close() }
     $end=[Diagnostics.Stopwatch]::StartNew()
     while ($window.IsVisible -and $end.Elapsed.TotalSeconds -lt 60) { Invoke-WindowEvents }
     $application.Shutdown()

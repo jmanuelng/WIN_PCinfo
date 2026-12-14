@@ -175,17 +175,24 @@
                     <DockPanel x:Name="Rail" Margin="15,30,15,24"/>
                 </ScrollViewer>
             </Border>
-            <ScrollViewer x:Name="BodyScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" Focusable="False">
-                <StackPanel x:Name="Body" Margin="34,32,34,12">
-                    <TextBlock x:Name="Eyebrow" Foreground="{StaticResource Accent}" FontSize="13" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="Headline" AutomationProperties.AutomationId="Headline"
-                               AutomationProperties.LiveSetting="Polite" FontSize="30" FontWeight="Bold" Margin="0,6,0,12"/>
-                    <TextBlock x:Name="Lead" Foreground="{StaticResource Muted}" FontSize="16" LineHeight="24" Margin="0,0,0,20"/>
-                    <StackPanel x:Name="PageContent"/>
-                    <WrapPanel x:Name="Actions" Margin="0,23,0,0"/>
-                    <StackPanel x:Name="CompactSlot"/>
-                </StackPanel>
-            </ScrollViewer>
+            <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <ScrollViewer x:Name="BodyScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+                    <StackPanel x:Name="Body" Margin="34,32,34,12">
+                        <TextBlock x:Name="Eyebrow" Foreground="{StaticResource Accent}" FontSize="13" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="Headline" AutomationProperties.AutomationId="Headline"
+                                   AutomationProperties.LiveSetting="Polite" FontSize="30" FontWeight="Bold" Margin="0,6,0,12"/>
+                        <TextBlock x:Name="Lead" Foreground="{StaticResource Muted}" FontSize="16" LineHeight="24" Margin="0,0,0,20"/>
+                        <StackPanel x:Name="PageContent"/>
+                        <WrapPanel x:Name="Actions" Margin="0,23,0,0"/>
+                        <StackPanel x:Name="CompactSlot"/>
+                    </StackPanel>
+                </ScrollViewer>
+                <WrapPanel x:Name="ResultActions" Grid.Row="1" Visibility="Collapsed"/>
+            </Grid>
             <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Focusable="False">
                 <StackPanel x:Name="DetailsSlot" Margin="0,32,21,24"/>
             </ScrollViewer>

@@ -23,7 +23,8 @@ internal sealed class ReportWindow : Window
         Title = "WIN-PCInfo  ·  HTML";
         Width = Math.Min(1320, SystemParameters.WorkArea.Width * .94);
         Height = Math.Min(900, SystemParameters.WorkArea.Height * .94);
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Owner = Application.Current.MainWindow;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Content = browser;
         Closed += (_, _) =>
         {
@@ -56,6 +57,7 @@ internal sealed class ReportWindow : Window
         var controller = environment.CreateCoreWebView2ControllerOptions();
         controller.IsInPrivateModeEnabled = true;
         if (closed) return;
+        ShowActivated = Owner.IsActive;
         Show();
         await browser.EnsureCoreWebView2Async(environment, controller);
         if (closed) return;
@@ -94,5 +96,9 @@ internal sealed class ReportWindow : Window
         Closed += (_, _) => loaded.TrySetResult(false);
         web.Navigate(Address);
         if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(25)) && !closed) throw new InvalidDataException();
+        if (closed) return;
+        // Keep focus in the report unless the user switched to another application.
+        if (Owner.IsActive) Activate();
+        if (IsActive) browser.Focus();
     }
 }

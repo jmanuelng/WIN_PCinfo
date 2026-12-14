@@ -17,8 +17,8 @@ public partial class MainWindow
         if (page == Page.Viewing)
         {
             TitleAndLead(T("Report open", "Informe abierto"),
-                T("Read the report in the separate window. Close it here when you finish to remove the temporary viewing copy.",
-                    "Lee el informe en la ventana independiente. Al terminar, ciérralo aquí para eliminar la copia temporal."));
+                T("Close the report window or select Close report here to remove the temporary viewing copy.",
+                    "Cierra la ventana del informe o selecciona Cerrar informe aquí para eliminar la copia temporal."));
             Detail("lock", T("Protected package", "Paquete protegido"), package);
             Actions.Children.Add(ActionButton("CloseReport", T("Close report", "Cerrar informe"), () =>
             {
@@ -63,9 +63,10 @@ public partial class MainWindow
         if (!partialResult && failure == "") ShowInventoryStatus();
         Detail("lock", T("Package location", "Ubicación del paquete"), package);
         if (failure is not ("Open" or "Viewer"))
-            Actions.Children.Add(ActionButton("OpenReport", viewed ? T("Reopen report", "Volver a abrir")
+            ResultActions.Children.Add(ActionButton("OpenReport", viewed ? T("Reopen report", "Volver a abrir")
                 : T("Open report", "Abrir informe"), OpenReport, true, "report"));
-        Actions.Children.Add(ActionButton("Restart", T("Start again", "Empezar de nuevo"), Restart));
+        ResultActions.Children.Add(ActionButton("Restart", T("Start again", "Empezar de nuevo"), Restart));
+        ResultActions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close));
     }
 
     private void ShowInventoryStatus()
@@ -321,5 +322,6 @@ public partial class MainWindow
             declined ? T("No checks ran. No report was created.", "No se realizaron pruebas ni se creó ningún informe.")
             : T("The session stopped. No report was saved.", "La sesión se detuvo. No se guardó ningún informe."));
         Actions.Children.Add(ActionButton("Restart", T("Start again", "Empezar de nuevo"), Restart, true));
+        Actions.Children.Add(ActionButton("Exit", T("Close", "Cerrar"), Close));
     }
 }

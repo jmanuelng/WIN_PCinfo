@@ -10,6 +10,33 @@ $schemaPath = Join-Path $repositoryRoot 'schemas/privileged-collection-plan.sche
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
 . (Join-Path $repositoryRoot 'src/PrivilegedCollectionPlan.ps1')
 
+. (Join-Path $repositoryRoot 'src/RuntimeCompatibility.ps1')
+
+$executable = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+$probe = New-RuntimeProbeStartInfo -Executable $executable -Command 'exit 17'
+Assert-Equal $false $probe.UseShellExecute 'runtime checks launch directly'
+Assert-Equal $true $probe.CreateNoWindow 'runtime checks do not create console windows'
+Assert-Equal $true (Test-ProcessControlBehavior) 'background probes still verify process exit and termination'
+
+# Inspect launch settings without starting an administrator process or triggering UAC.
+foreach ($case in @(
+    @{ Fixture = $false; Elevated = $false; Prompt = $true }
+    @{ Fixture = $false; Elevated = $true; Prompt = $false }
+    @{ Fixture = $true; Elevated = $false; Prompt = $false }
+)) {
+    $launch = New-PrivilegedCollectionStartInfo -ApprovedExecutable $executable -InlineWorker 'exit 17' `
+        -ValidationFixture $case.Fixture -AlreadyElevated $case.Elevated
+    Assert-Equal $case.Prompt $launch.UseShellExecute 'only the standard user needs Windows elevation'
+    if ($case.Prompt) {
+        Assert-Equal 'runas' $launch.Verb 'the Windows approval prompt is preserved'
+        Assert-Equal 'Minimized' ([string]$launch.WindowStyle) 'the approved worker starts minimized'
+    }
+    else {
+        Assert-Equal $true $launch.CreateNoWindow 'direct workers do not create console windows'
+        Assert-Equal $true $launch.RedirectStandardError 'direct worker failures remain observable'
+    }
+}
+
 $policyJson = [System.IO.File]::ReadAllText(
     $policyPath, [System.Text.UTF8Encoding]::new($false, $true)
 )

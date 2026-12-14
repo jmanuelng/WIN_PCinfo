@@ -91,6 +91,7 @@ public partial class MainWindow : Window
         RailColumn.Width = new GridLength(width < 760 ? 0 : Math.Clamp(width * .21, 188, 254));
         DetailsColumn.Width = new GridLength(compact ? 0 : Math.Clamp(width * .23, 225, 306));
         Body.Margin = new Thickness(width < 840 ? 20 : 34, 30, width < 840 ? 20 : 34, 16);
+        ResultActions.Margin = new Thickness(Body.Margin.Left, 8, Body.Margin.Right, 14);
         var slot = compact ? CompactSlot : DetailsSlot;
         if (session.Parent != slot)
         {
@@ -109,7 +110,7 @@ public partial class MainWindow : Window
         Render();
         BodyScroll.ScrollToTop();
         Headline.Focusable = true;
-        Headline.Focus();
+        if (next != Page.Viewing) Headline.Focus();
     }
 
     private TControl Identify<TControl>(TControl element, string id, string label) where TControl : FrameworkElement
@@ -130,6 +131,8 @@ public partial class MainWindow : Window
         names.Clear();
         PageContent.Children.Clear();
         Actions.Children.Clear();
+        ResultActions.Children.Clear();
+        ResultActions.Visibility = page == Page.Results ? Visibility.Visible : Visibility.Collapsed;
         BuildFrame();
         switch (page)
         {
