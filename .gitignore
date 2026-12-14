@@ -37,6 +37,9 @@ override.tf.json
 .terraform/
 .terraform.lock.hcl
 
-# Local Node dependencies used only by the Sandcastle orchestrator.
+# Local development dependencies and linked checkouts.
 /node_modules/
 /.worktrees/
+
+# Keep any retired runner settings, logs and local state private.
+/.sandcastle/

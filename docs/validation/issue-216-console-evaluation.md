@@ -1,15 +1,15 @@
 # Console B private evaluation for #216
 
-The [owner selected Console B](https://github.com/jmanuelng/WIN_PCinfo/issues/214#issuecomment-7660263726) for the Windows app and HTML report. Implementation commit `ae0df68` starts from the [recovered baseline](issue-213-recovery-baseline.md) and follows the [host comparison](issue-215-host-decision.md). It supports a controlled private evaluation. The signed Windows 11 milestone is still open.
+The [owner selected Console B](https://github.com/jmanuelng/WIN_PCinfo/issues/214#issuecomment-7660263726) for the Windows app and HTML report. Implementation commit `ae0df68` starts from the [recovered baseline](issue-213-recovery-baseline.md) and follows the [host comparison](https://github.com/jmanuelng/WIN_PCinfo/blob/1083e936a861412e7a8dc98535c28df05a93c28e/docs/validation/issue-215-host-decision.md). It supports a controlled private evaluation. The signed Windows 11 milestone is still open.
 
 ## Try the evaluation
 
-1. Extract the entire evaluation ZIP on the build PC. Keep its files together. Double-click **WIN-PCInfo-Evaluation.exe**. Look for the synthetic-data label. A missing runtime, changed file or script-policy refusal requires an eligible package. Do not disable protections.
+1. Extract the entire evaluation ZIP and open the WIN-PCInfo folder. Keep its files together. Double-click **WIN-PCInfo-Evaluation.exe**. Look for the synthetic-data label. A missing runtime, changed file or script-policy refusal requires an eligible package. Do not disable protections.
 2. Review the choices and decline once. Start again. On Options, turn off **Check Microsoft connectivity** to choose **Local Only**. Choose English or Spanish for the report independently of the app. Use a private local folder.
 3. Approve the example. The app uses fictional sources. You can stop it during collection. The checkbox for declining administrator access exercises gaps without elevation.
 4. Open the protected result. Look for the first-day resource finding, follow the evidence and check what the assigned team should test before a wipe. Close the report and reopen it. The encrypted package can also be selected from the welcome screen with the same Windows account.
 
-The evaluation requires Windows x64, the same installed Microsoft-signed PowerShell executable verified at packaging, a compatible script policy, and the Edge WebView2 runtime. The tested PowerShell version was 7.6.7. The self-contained publication includes the .NET desktop runtime. A PowerShell update can require rebuilding this private package. No automatic installation, signing or update is performed.
+The demo requires Windows x64, stable Microsoft-signed x64 PowerShell 7.x version 7.6.7 or later in Program Files, a compatible script policy and the Edge WebView2 runtime. The .NET desktop runtime is included. If policy blocks the unsigned demo, stop. Do not change trust or script policy.
 
 ## Evidence boundary
 
