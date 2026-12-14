@@ -22,12 +22,13 @@ $engine = Join-Path $publish 'engine'
 $project = Join-Path $repo 'src/ConsoleApp/ConsoleApp.csproj'
 $null = [IO.Directory]::CreateDirectory($work)
 
-# This private checkpoint deliberately pins one installed runtime. Do not
-# distribute the local PowerShell installation or resolve an executable via PATH.
+# Keep the private Console floor independent of the workstation's patch level.
+# Never distribute the local installation or resolve an executable via PATH.
+$minimumRuntime = [version]'7.6.7'
 $pwsh = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PowerShell/7/pwsh.exe'
-if ($PSVersionTable.PSVersion -lt [version]'7.6' -or $PSVersionTable.PSVersion.Major -ne 7 -or
+if ($PSVersionTable.PSVersion -lt $minimumRuntime -or $PSVersionTable.PSVersion.Major -ne 7 -or
     $PSVersionTable.PSVersion.PreReleaseLabel -or [Environment]::ProcessPath -ine $pwsh) {
-    throw 'Use installed stable x64 PowerShell 7.6 or later 7.x from Program Files.'
+    throw "Use installed stable x64 PowerShell $minimumRuntime or later 7.x from Program Files."
 }
 $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $pwsh
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
@@ -86,8 +87,7 @@ $entries = @(Get-ChildItem -LiteralPath $engine -File -Recurse | Sort-Object Ful
 $inventory = Join-Path $work 'Engine.inventory'
 $publisherHash = if ($Mode -eq 'Private') { $signer.GetCertHashString('SHA256') } else { '' }
 [ordered]@{
-    RuntimeHash=(Get-FileHash $pwsh).Hash
-    RuntimeVersion=$PSVersionTable.PSVersion.ToString()
+    MinimumRuntimeVersion=$minimumRuntime.ToString()
     PublisherHash=$publisherHash
     Application=$application
     Entries=$entries

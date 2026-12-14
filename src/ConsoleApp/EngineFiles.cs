@@ -2,18 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Diagnostics;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace WinPCInfo;
 
-// The private evaluation pins the build machine's verified Microsoft runtime.
+// The inventory binds application files exactly and sets a minimum for the external runtime.
 // File identity protects against accidental mixing of unsigned evaluation builds.
 // Only the signed release can establish publisher trust.
 internal sealed class EngineFiles : IDisposable
 {
     internal sealed record Entry(string Path, string Hash);
-    private sealed record Inventory(string RuntimeHash, string RuntimeVersion, string PublisherHash,
+    private sealed record Inventory(string MinimumRuntimeVersion, string PublisherHash,
         string Application, Entry[] Entries);
     internal Requirements? Setup { get; private set; }
     private readonly List<FileStream> held = new();
@@ -23,21 +24,69 @@ internal sealed class EngineFiles : IDisposable
     internal string Application { get; private set; } = "";
     internal string ApplicationHash { get; private set; } = "";
 
-    private void Check(string path, string expected)
+    private FileStream Hold(string path)
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
         var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         held.Add(file);
+        return file;
+    }
+
+    private void Check(string path, string expected)
+    {
+        var file = Hold(path);
         if (!string.Equals(Convert.ToHexString(SHA256.HashData(file)), expected, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException();
     }
 
-    internal RuntimeState CheckRuntime(string path, string hash)
+    internal static RuntimeState ClassifyVersion(string product, bool prerelease, Version minimum)
     {
-        try { Check(path, hash); return RuntimeState.Ready; }
+        // ProductVersion includes the release followed by build provenance.
+        // Never compare the servicing patch lexically (7.6.10 is newer than 7.6.7).
+        var release = product.Split(' ', 2)[0].Split('+', 2)[0];
+        if (prerelease || !Version.TryParse(release, out var version) || version.Build < 0 ||
+            version.Revision >= 0 || version.ToString() != release || version.Major != 7)
+            return RuntimeState.Unsupported;
+        return version < minimum ? RuntimeState.TooOld : RuntimeState.Ready;
+    }
+
+    private string CheckComponent(string path, string original, Version minimum, out RuntimeState state, bool host = false)
+    {
+        var file = Hold(path);
+        PrivatePublisher.RequireMicrosoftSignature(path);
+        var info = FileVersionInfo.GetVersionInfo(path);
+        if (info.ProductName != "PowerShell" || info.OriginalFilename != original ||
+            string.IsNullOrEmpty(info.ProductVersion)) throw new InvalidDataException();
+        state = ClassifyVersion(info.ProductVersion, info.IsPreRelease, minimum);
+        if (host)
+        {
+            using var pe = new PEReader(file, PEStreamOptions.LeaveOpen);
+            if (pe.PEHeaders.CoffHeader.Machine != Machine.Amd64 ||
+                pe.PEHeaders.CorHeader != null || pe.PEHeaders.IsDll) state = RuntimeState.Unsupported;
+        }
+        return info.ProductVersion;
+    }
+
+    internal RuntimeState CheckRuntime(string path, Version minimum)
+    {
+        try
+        {
+            var folder = Path.GetDirectoryName(path)!;
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return RuntimeState.Unverified;
+            // Validate before any code runs. Keep the host, entry assembly and
+            // engine read-locked together until the session ends.
+            var product = CheckComponent(path, "pwsh.dll", minimum, out var state, host: true);
+            if (state != RuntimeState.Ready) return state;
+            foreach (var name in new[] { "pwsh.dll", "System.Management.Automation.dll" })
+            {
+                if (CheckComponent(Path.Combine(folder, name), name, minimum, out var component) != product ||
+                    component != RuntimeState.Ready) return RuntimeState.Unverified;
+            }
+            return RuntimeState.Ready;
+        }
         catch (FileNotFoundException) { return RuntimeState.Missing; }
         catch (DirectoryNotFoundException) { return RuntimeState.Missing; }
-        catch (InvalidDataException) { return RuntimeState.Different; }
+        catch (InvalidDataException) { return RuntimeState.Unverified; }
         catch (Exception) { return RuntimeState.Unreadable; }
     }
 
@@ -62,8 +111,8 @@ internal sealed class EngineFiles : IDisposable
                 if (file == Application) ApplicationHash = item.Hash;
             }
             if (!bridge || ApplicationHash.Length != 64) return reason;
-            var version = Version.Parse(data.RuntimeVersion);
-            if (version.Major != 7 || version.Minor < 6 || version.Build < 0) return reason;
+            var version = Version.Parse(data.MinimumRuntimeVersion);
+            if (version.Major != 7 || version.Minor < 6 || version.Build < 0 || version.Revision >= 0) return reason;
             string untrusted = "";
 #if !SYNTHETIC_ONLY
             if (data.PublisherHash == "") return "Unsigned";
@@ -76,7 +125,7 @@ internal sealed class EngineFiles : IDisposable
             if (needsTrust != PrivatePublisher.NeedsTrust(dll, data.PublisherHash)) return reason;
             if (needsTrust) untrusted = data.PublisherHash;
 #endif
-            Setup = new Requirements(version, CheckRuntime(Runtime, data.RuntimeHash),
+            Setup = new Requirements(version, CheckRuntime(Runtime, version),
                 Requirements.HasViewer(), untrusted);
             if (!Setup.Ready) return "Setup";
 #if SYNTHETIC_ONLY

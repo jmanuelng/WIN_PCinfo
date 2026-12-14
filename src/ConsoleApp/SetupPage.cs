@@ -28,20 +28,27 @@ public partial class MainWindow
         }
 
         var version = checks.Version;
-        Row(checks.Runtime == RuntimeState.Ready, $"PowerShell {version} · x64", checks.Runtime switch
+        Row(checks.Runtime == RuntimeState.Ready, T($"PowerShell {version} or later (7.x) · x64",
+            $"PowerShell {version} o posterior (7.x) · x64"), checks.Runtime switch
         {
             RuntimeState.Missing => T(
-                $"Missing from Program Files. With IT approval, download and run PowerShell-{version}-win-x64.msi. Check that Windows shows Microsoft Corporation.",
-                $"Falta en Archivos de programa. Con autorización de TI, descarga y ejecuta PowerShell-{version}-win-x64.msi. Verifica que Windows muestre Microsoft Corporation."),
-            RuntimeState.Different => T(
-                "The installed copy differs from the required build. Keep your current version and request a matching WIN-PCInfo package from IT.",
-                "La copia instalada no coincide. Conserva tu versión actual y solicita a TI una versión compatible de WIN-PCInfo."),
+                "PowerShell is missing or incomplete in Program Files. With IT approval, install the latest stable PowerShell 7 x64 MSI from Microsoft.",
+                "Falta PowerShell en Archivos de programa o está incompleto. Con autorización de TI, instala el MSI de Microsoft de la última versión estable de PowerShell 7 x64."),
+            RuntimeState.TooOld => T(
+                "Update PowerShell 7 to a supported stable x64 version, then select Check again.",
+                "Actualiza PowerShell 7 a una versión estable x64 compatible y pulsa Volver a comprobar."),
+            RuntimeState.Unsupported => T(
+                "Use a stable PowerShell 7 x64 installation. Preview builds and other major versions are unsupported.",
+                "Usa una versión estable de PowerShell 7 x64. No se admiten versiones preliminares ni otras versiones principales."),
+            RuntimeState.Unverified => T(
+                "The Microsoft signature or PowerShell files could not be verified. Ask IT to check the installation.",
+                "No se pudo verificar la firma de Microsoft o los archivos de PowerShell. Pide a TI que compruebe la instalación."),
             _ => T("Windows could not read the required file. Ask IT to verify the installation and access.",
                 "Windows no pudo leer el archivo necesario. Pide a TI que compruebe la instalación y los permisos.")
         });
-        if (checks.Runtime == RuntimeState.Missing)
+        if (checks.Runtime is RuntimeState.Missing or RuntimeState.TooOld)
             Offer("GetPowerShell", T("Get PowerShell", "Obtener PowerShell"),
-                () => OpenMicrosoftPage($"https://github.com/PowerShell/PowerShell/releases/download/v{version}/PowerShell-{version}-win-x64.msi"));
+                () => OpenMicrosoftPage("https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows"));
 
         Row(checks.Viewer, "Microsoft Edge WebView2",
             T("The report viewer is unavailable. Ask IT to install or repair the Evergreen Runtime.",

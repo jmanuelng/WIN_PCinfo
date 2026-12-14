@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$App, [string]$PreviewPath)
+param([Parameter(Mandatory)][string]$App, [string]$PreviewPath, [string]$UpdatedRuntime)
 # In-process presentation fixture only. It can introduce a blocker but never
 # runs an assessment, opens a download, modifies trust or supplies a ready state.
 Set-StrictMode -Version Latest
@@ -16,15 +16,31 @@ $files=$assembly.GetType('WinPCInfo.EngineFiles')
 $checker=[Activator]::CreateInstance($files,$true)
 $probe=$files.GetMethod('CheckRuntime',$instance)
 $exe=Join-Path $appRoot 'WIN-PCInfo.exe'
-$digest=(Get-FileHash -LiteralPath $exe).Hash
+$classify=$files.GetMethod('ClassifyVersion',$static)
+$reader=[IO.StreamReader]::new($assembly.GetManifestResourceStream('Engine.inventory'))
+try { $inventory=$reader.ReadToEnd()|ConvertFrom-Json } finally { $reader.Dispose() }
+$minimum=[version]$inventory.MinimumRuntimeVersion
+if($minimum -ne [version]'7.6.7'){throw 'Unexpected Console floor'}
+foreach($case in @(
+    @('7.6.7',$false,'Ready'),@('7.6.10 SHA: build',$false,'Ready'),@('7.7.0',$false,'Ready'),
+    @('7.6.6',$false,'TooOld'),@('7.5.12',$false,'TooOld'),@('8.0.0',$false,'Unsupported'),
+    @('7.7.0-preview.1',$false,'Unsupported'),@('7.7.0',$true,'Unsupported'),@('7.6',$false,'Unsupported')
+)){
+    $actual=$classify.Invoke($null,@($case[0],$case[1],$minimum))
+    if([string]$actual -cne $case[2]){throw "Unexpected disposition $actual for $($case[0])"}
+}
+$installed=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PowerShell/7/pwsh.exe'
 try {
     foreach($case in @(
-        @{path=$exe; hash=$digest; expected='Ready'}
-        @{path=$exe; hash=('0'*64); expected='Different'}
-        @{path=(Join-Path $appRoot 'no-such-power-shell.exe'); hash=$digest; expected='Missing'}
+        @{path=$installed; floor=$minimum; expected='Ready'}
+        @{path=$installed; floor=[version]'7.999.0'; expected='TooOld'}
+        @{path=$exe; floor=$minimum; expected='Unverified'}
+        @{path=(Join-Path $PSHOME 'pwsh.dll'); floor=$minimum; expected='Unsupported'}
+        @{path=(Join-Path $appRoot 'no-such-power-shell.exe'); floor=$minimum; expected='Missing'}
+        if($UpdatedRuntime){@{path=$UpdatedRuntime; floor=$minimum; expected='Ready'}}
     )) {
-        $actual=$probe.Invoke($checker,@([string]$case.path,[string]$case.hash))
-        if([string]$actual -cne $case.expected){ throw "Runtime disposition $actual" }
+        $actual=$probe.Invoke($checker,@([string]$case.path,$case.floor))
+        if([string]$actual -cne $case.expected){ throw "Runtime disposition $actual instead of $($case.expected) for $([IO.Path]::GetFileName($case.path))" }
     }
 } finally { $checker.Dispose() }
 $signature=Get-AuthenticodeSignature -LiteralPath $exe
@@ -83,7 +99,12 @@ try {
         $stream=[IO.File]::Open($PreviewPath,'CreateNew','Write','None')
         try{$png.Save($stream)}finally{$stream.Dispose()}
     }
-    Set-SetupFixture 'Different' $false ''
+    Set-SetupFixture 'TooOld' $true ''
+    $window.FindName('AppLanguage').SelectedIndex=1
+    $window.UpdateLayout()
+    if(!$window.FindName('GetPowerShell') -or $window.FindName('Approve')){throw 'Offer update for an older stable runtime'}
+    $window.FindName('AppLanguage').SelectedIndex=0
+    Set-SetupFixture 'Unverified' $false ''
     $window.FindName('AppLanguage').SelectedIndex=1
     $window.UpdateLayout()
     if($window.FindName('Headline').Text -cne 'Preparar este equipo' -or

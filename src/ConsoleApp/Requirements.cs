@@ -7,7 +7,7 @@ using Microsoft.Web.WebView2.Core;
 
 namespace WinPCInfo;
 
-internal enum RuntimeState { Missing, Different, Unreadable, Ready }
+internal enum RuntimeState { Missing, TooOld, Unsupported, Unverified, Unreadable, Ready }
 
 internal sealed record Requirements(Version Version, RuntimeState Runtime, bool Viewer, string UntrustedSigner, bool ScriptApproval = false)
 {
@@ -74,7 +74,58 @@ internal static class PrivatePublisher
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer, uint index);
 
-    private static X509Certificate2 VerifyFile(string path, out int status)
+    // CRYPT_PROVIDER_SGNR. Use the chain that WinVerifyTrust verified, including
+    // its signing-time decision, instead of building another chain for the leaf.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProviderSigner
+    {
+        internal uint Size, TimeLow, TimeHigh, CertificateCount;
+        internal IntPtr Certificates;
+        internal uint Type;
+        internal IntPtr Signer;
+        internal uint Error, CounterSignerCount;
+        internal IntPtr CounterSigners, Chain;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ChainPolicy
+    {
+        internal uint Size, Flags;
+        internal IntPtr Extra;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ChainResult
+    {
+        internal uint Size, Error;
+        internal int ChainIndex, ElementIndex;
+        internal IntPtr Extra;
+    }
+
+    [DllImport("crypt32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool CertVerifyCertificateChainPolicy(IntPtr policy, IntPtr chain,
+        ref ChainPolicy options, ref ChainResult result);
+
+    private static bool HasMicrosoftRoot(IntPtr signer)
+    {
+        if (Marshal.ReadInt32(signer) < Marshal.SizeOf<ProviderSigner>()) return false;
+        var chain = Marshal.PtrToStructure<ProviderSigner>(signer).Chain;
+        // CERT_CHAIN_POLICY_MICROSOFT_ROOT, application root, no flight/test roots.
+        var options = new ChainPolicy { Size = (uint)Marshal.SizeOf<ChainPolicy>(), Flags = 0x20000 | 0x40000 };
+        var result = new ChainResult { Size = (uint)Marshal.SizeOf<ChainResult>() };
+        return chain != IntPtr.Zero && CertVerifyCertificateChainPolicy(new IntPtr(7), chain,
+            ref options, ref result) && result.Error == 0;
+    }
+
+    internal static void RequireMicrosoftSignature(string path)
+    {
+        using var cert = VerifyFile(path, out _, microsoft: true);
+        if (cert.GetNameInfo(X509NameType.SimpleName, false) != "Microsoft Corporation")
+            throw new InvalidDataException();
+    }
+
+    private static X509Certificate2 VerifyFile(string path, out int status, bool microsoft = false)
     {
         var policy = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
         var file = new FileInfoNative { Size = (uint)Marshal.SizeOf<FileInfoNative>() };
@@ -96,6 +147,7 @@ internal static class PrivatePublisher
             if (provider == IntPtr.Zero) throw new InvalidDataException();
             var signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
             if (signer == IntPtr.Zero) throw new InvalidDataException();
+            if (microsoft && (status != 0 || !HasMicrosoftRoot(signer))) throw new InvalidDataException();
             var leaf = WTHelperGetProvCertFromChain(signer, 0);
             if (leaf == IntPtr.Zero) throw new InvalidDataException();
             var entry = Marshal.PtrToStructure<ProviderCertificateHeader>(leaf);

@@ -180,7 +180,7 @@ public partial class MainWindow
             Add(T("Assessment", "Evaluación"), T("Not started", "Sin iniciar"));
             if (page == Page.Setup && engine.Setup is { } setup)
             {
-                Add(T("Required runtime", "Requisito"), $"PowerShell {setup.Version} x64");
+                Add(T("Required runtime", "Requisito"), $"PowerShell {setup.Version}+ (7.x) x64");
                 Add(T("Report viewer", "Visor de informes"), "Edge WebView2");
                 Add(T("Changes", "Cambios"), T("Only with approval", "Solo con autorización"));
             }
