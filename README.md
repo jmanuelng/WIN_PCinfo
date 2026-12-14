@@ -2,7 +2,7 @@
 
 What would break if you reset a Windows PC and enrolled it through Autopilot tomorrow? WIN-PCInfo helps you review the applications, access, security settings and user dependencies that matter for native Microsoft Entra join, Intune and Defender XDR.
 
-**[Download the V2 Windows x64 demo](https://github.com/jmanuelng/WIN_PCinfo/releases/download/v2.0.0-demo.1/WIN-PCInfo-v2.0.0-demo.1-win-x64.zip)** · [Release notes and SHA-256](https://github.com/jmanuelng/WIN_PCinfo/releases/tag/v2.0.0-demo.1) · [Give feedback](https://github.com/jmanuelng/WIN_PCinfo/issues/new?title=%5BV2%20demo.1%5D%20&body=Public%20feedback%20only.%20Leave%20out%20reports%2C%20files%2C%20logs%2C%20identifiers%20and%20screenshots.%0A%0AWindows%20version%20and%20language%3A%0AStep%20I%20tried%3A%0AWhat%20I%20expected%3A%0AWhat%20happened%3A%0AOne%20thing%20I%20would%20change%3A%0A)
+**[Download the V2 Windows x64 demo](https://github.com/jmanuelng/WIN_PCinfo/releases/download/v2.0.0-demo.1/WIN-PCInfo-v2.0.0-demo.1-win-x64.zip)** · [Release notes and SHA-256](https://github.com/jmanuelng/WIN_PCinfo/releases/tag/v2.0.0-demo.1) · [Give feedback](https://github.com/jmanuelng/WIN_PCinfo/issues/new?template=feedback.yml)
 
 ## Try a fictional PC
 
@@ -12,6 +12,10 @@ This unsigned prerelease uses sample data. The app checks local prerequisites an
 2. Extract the entire download. Open **WIN-PCInfo → WIN-PCInfo-Evaluation.exe** as a standard user. You need no publisher certificate for this demo. If Windows or company policy blocks it, stop and tell us which step failed. Keep your security settings in place.
 3. Choose **Local Only**, review the plan and approve the example. Open **Applications** in the report and find a dependency you would check before a reset. Compare the consultant view, close the report and reopen the result on the same PC.
 4. Tell us what was hard to find, what surprised you and what you would change. Keep real reports, screenshots, identifiers, keys and logs out of public issues. [Report security concerns privately](SECURITY.md).
+
+## Get involved
+
+[Report a bug](https://github.com/jmanuelng/WIN_PCinfo/issues/new?template=bug.yml) · [Request a feature](https://github.com/jmanuelng/WIN_PCinfo/issues/new?template=feature.yml) · [Contribute code or documentation](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## Build and inspect V2
 
