@@ -30,6 +30,20 @@ Assert-Equal 0 @($record.observations|Where-Object fieldId -like '*.result').Cou
 Assert-Equal 1 @($record.collectorResults|Where-Object collectorId -eq $networkPolicy.collector.collectorId).Count 'one approved offline attempt owns only the nine local scopes'
 Assert-Equal 'Indeterminate' @($record.findings|Where-Object ruleId -eq 'rule:network.local-only-coverage/1.0.0')[0].outcome 'Local Only does not produce a false connectivity conclusion'
 
+$partialRecord=New-ResourceReadyRecord
+$partialCollector=Invoke-NetworkTopologyCollection -Policy $networkPolicy -ValidationScenario MultipleAdapters -NetworkBehavior LocalOnly
+$partialCollector.payload.adapters[1].interfaceIndex=$null
+$partialCollector.payload.scopeStates[0]=New-NetworkTopologyScopeState 'scope:network.adapters' Partial 'NETWORK.ADAPTER_INDEX_UNAVAILABLE'
+$partialRecord=Add-NetworkTopologyEvidenceRecord $partialRecord $partialCollector $networkPolicy
+$partialRecord=Complete-ValidatedNetworkTopologyAssessmentRecord $partialRecord $networkPolicy (Test-CanonicalRecord $partialRecord)
+Assert-Equal $true (Test-CanonicalRecord $partialRecord).accepted 'partial adapter evidence remains canonical'
+$partialFacts=@($partialRecord.observations | Where-Object subjectId -eq 'subject:adapter:1')
+Assert-Equal 'Synthetic Wi-Fi' ($partialFacts | Where-Object fieldId -eq 'field:network.adapter.name').value 'unindexed adapter retains its name'
+$unknownIndex=$partialFacts | Where-Object fieldId -eq 'field:network.adapter.interface-index'
+Assert-Equal 'SourceReportedUnknown' $unknownIndex.valueState 'correlation is explicitly unknown'
+Assert-Equal $false ('value' -in $unknownIndex.PSObject.Properties.Name) 'unknown index has no numeric value'
+Assert-Equal 'Partial' ($partialRecord.coverage | Where-Object scopeId -eq 'scope:network.adapters').state 'the gap remains visible'
+
 $denied=New-ResourceReadyRecord
 $deniedCollector=Invoke-NetworkTopologyCollection -Policy $networkPolicy -ValidationScenario Denied -NetworkBehavior LocalOnly
 $denied=Add-NetworkTopologyEvidenceRecord $denied $deniedCollector $networkPolicy

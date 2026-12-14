@@ -122,10 +122,13 @@ Write-Output 'PASS: actual Windows proxy context parsing fails closed for malfor
     }
     # No network: substitute only the native Windows resolution call. The consent,
     # frozen registry snapshot, route validation and all phase gates remain real.
+    $failures=@('WPAD_NOT_FOUND','SCRIPT_DOWNLOAD_FAILED','SCRIPT_INVALID','SERVICE_ERROR','AUTH_FAILED',
+        'SETUP_FAILED','REQUEST_FAILED','CALLBACK_FAILED','RESULT_FAILED','NO_ROUTE')
     function Invoke-WindowsProxyDiscovery {
         param($EndpointUri,$DeadlineMilliseconds,$CancellationToken)
         $script:lookups++
         if($EndpointUri.AbsoluteUri -cnotin $policy.endpoints.uri -or $DeadlineMilliseconds -le 0){throw 'Unexpected target'}
+        if($script:resolution -cin $failures){return $script:resolution}
         switch($script:resolution){
             'Direct' {return 'DIRECT'}
             'Proxy' {return 'http://192.0.2.80:8080/'}
@@ -138,7 +141,7 @@ Write-Output 'PASS: actual Windows proxy context parsing fails closed for malfor
             default {return 'FAILED'}
         }
     }
-    foreach($kind in 'Direct','Proxy','Timeout','Error','Credentials','Multiple','Invalid','Drift','Disabled','ScriptOnly'){
+    foreach($kind in $failures + @('Direct','Proxy','Timeout','Error','Credentials','Multiple','Invalid','Drift','Disabled','ScriptOnly')){
         $script:lookups=0;$script:resolution=$kind
         $script:contextCase=if($kind -eq 'ScriptOnly'){'ScriptFlag'}else{'Wpad'}
         $sent=[Collections.Generic.List[string]]::new()
@@ -157,7 +160,7 @@ Write-Output 'PASS: actual Windows proxy context parsing fails closed for malfor
             Assert-Equal 0 $sent.Count "no fallback on $kind"
             if($kind -notin 'Disabled','ScriptOnly','Drift'){
                 $reason=($run.payload.scopeStates|Where-Object scopeId -eq 'scope:connectivity.proxy').reasonCode
-                $expected=if($kind -eq 'Timeout'){'DISCOVERY_TIMEOUT'}elseif($kind -eq 'Error'){'DISCOVERY_FAILED'}else{'ROUTE_UNSUPPORTED'}
+                $expected=if($kind -cin $failures){$kind}elseif($kind -eq 'Timeout'){'DISCOVERY_TIMEOUT'}elseif($kind -eq 'Error'){'DISCOVERY_FAILED'}else{'ROUTE_UNSUPPORTED'}
                 Assert-Equal "CONNECTIVITY.PROXY_$expected" $reason "closed outcome for $kind"
             }
         }
@@ -202,22 +205,38 @@ foreach($value in '192.0.2.80:8080; ', 'http=192.0.2.81:8080; https=192.0.2.80:8
     $start=$source.LastIndexOf('[DefaultDllImportSearchPaths',$source.IndexOf('static extern uint WinHttpGetProxyForUrlEx'))
     $stop=$source.LastIndexOf('[DefaultDllImportSearchPaths',$source.IndexOf('static extern bool WinHttpCloseHandle'))
     if($start -lt 0 -or $stop -le $start){throw 'Expected WinHTTP boundaries'}
+    $source=$source.Replace('var session = WinHttpOpen','var session = Mode==10 ? IntPtr.Zero : WinHttpOpen')
     $mock=@'
     public static int Mode;
     public static int Freed;
     static uint WinHttpGetProxyForUrlEx(IntPtr resolver,string url,ref Options options,IntPtr context) {
         if (resolver==IntPtr.Zero || options.Flags!=1 || options.Detect!=3 || options.ConfigUrl!=IntPtr.Zero ||
             options.AutoLogon!=0 || url!="https://example.invalid/") throw new Exception("Unexpected discovery contract");
+        if(Mode==5) return 87;
+        if(Mode==11) return 12180;
+        if(Mode==12) { Notify(resolver,context,Complete,IntPtr.Zero,0); return Pending; }
+        if(Mode>=8) {
+            var data=Marshal.AllocHGlobal(IntPtr.Size*2);
+            try {
+                Marshal.WriteIntPtr(data,new IntPtr(Mode==9 ? 1 : 6));
+                Marshal.WriteInt32(data,IntPtr.Size,Mode<=9 ? 12180 : Mode);
+                Notify(resolver,context,RequestError,data,Mode==8 ? 1u : (uint)IntPtr.Size*2);
+            } finally { Marshal.FreeHGlobal(data); }
+            return Pending;
+        }
         if(Mode!=2) Notify(resolver,context,Mode==3 ? RequestError : Complete,IntPtr.Zero,0);
         return Pending;
     }
     static uint WinHttpGetProxyResult(IntPtr resolver,out Result result) {
+        if(Mode==12) { result=default; return 12002; }
+        if(Mode==6 || Mode==7) { result=default; return Mode==6 ? 87u : 0u; }
         var entry = new Entry {IsProxy=Mode==0 ? 0 : 1, Scheme=Mode==4 ? 99 : 1, Port=8080, Host=Marshal.StringToHGlobalUni("192.0.2.80")};
         result=new Result { Count=1, Entries=Marshal.AllocHGlobal(Marshal.SizeOf<Entry>()) };
         Marshal.StructureToPtr(entry,result.Entries,false);
         return 0;
     }
     static void WinHttpFreeProxyResult(ref Result result) {
+        if(result.Entries==IntPtr.Zero) { Freed++; return; }
         Marshal.FreeHGlobal(Marshal.PtrToStructure<Entry>(result.Entries).Host);
         Marshal.FreeHGlobal(result.Entries); Freed++;
     }
@@ -225,13 +244,19 @@ foreach($value in '192.0.2.80:8080; ', 'http=192.0.2.81:8080; https=192.0.2.80:8
     $source=$source.Substring(0,$start)+$mock+"`n"+$source.Substring($stop)
     if($source.Contains('extern uint WinHttpGetProxyForUrlEx')){throw 'Cannot run live discovery.'}
     Add-Type -TypeDefinition $source
-    $expected=@('DIRECT','http://192.0.2.80:8080/','TIMEOUT','FAILED','UNSUPPORTED')
-    foreach($index in 0..4){
+    $expected=@{
+        0='DIRECT';1='http://192.0.2.80:8080/';2='TIMEOUT';3='CALLBACK_FAILED';4='UNSUPPORTED'
+        5='REQUEST_FAILED';6='RESULT_FAILED';7='NO_ROUTE';8='CALLBACK_FAILED';9='CALLBACK_FAILED'
+        10='SETUP_FAILED';11='WPAD_NOT_FOUND';12='TIMEOUT'
+        12180='WPAD_NOT_FOUND';12167='SCRIPT_DOWNLOAD_FAILED';12166='SCRIPT_INVALID'
+        12178='SERVICE_ERROR';12015='AUTH_FAILED';12002='TIMEOUT';12999='CALLBACK_FAILED'
+    }
+    foreach($index in $expected.Keys){
         [ControlledWindowsProxy]::Mode=$index
         $actual=[ControlledWindowsProxy]::Resolve('https://example.invalid/',100,[Threading.CancellationToken]::None)
-        Assert-Equal $expected[$index] $actual 'Windows resolver lifetime with controlled callback'
+        Assert-Equal $expected[$index] $actual "Windows resolver lifetime with controlled mode $index"
     }
-    Assert-Equal 3 ([ControlledWindowsProxy]::Freed) 'every completed result freed'
+    Assert-Equal 4 ([ControlledWindowsProxy]::Freed) 'every completed result freed'
     Assert-Equal 'FAILED' ([ControlledWindowsProxy]::Resolve('https://example.invalid/',100,[Threading.CancellationToken]::new($true))) 'cancelled before setup'
     'PASS: Windows session, callback registration, controlled result handling and cancellation.'
 }

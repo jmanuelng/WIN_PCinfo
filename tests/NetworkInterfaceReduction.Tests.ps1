@@ -60,6 +60,10 @@ function Get-SyntheticInterfaces {
             }
             if ($case -in 'PeerEmpty','PeerIp') { $properties.DnsAddresses=@() }
             if ($case -eq 'PeerNull') { $properties.DnsAddresses=$null }
+            if ($case -eq 'PeerBadType') {
+                $properties | Add-Member -Force ScriptMethod GetIPv4Properties { [pscustomobject]@{Index='12'} }
+                $properties | Add-Member -Force ScriptMethod GetIPv6Properties { [pscustomobject]@{Index=$false} }
+            }
             if ($case -eq 'PeerUnreadable') { $nic | Add-Member -Force ScriptMethod GetIPProperties { throw 'No data' } }
         }
         MissingIPv6 { $properties | Add-Member -Force ScriptMethod GetIPv6Properties { throw 'No index' } }
@@ -70,7 +74,7 @@ function Get-SyntheticInterfaces {
 }
 
 foreach ($case in 'Adapter','Address','Resolver','Healthy','IPv6Only','MixedResolvers','NoIndex',
-        'PeerEmpty','PeerDns','PeerIp','PeerNull','PeerUnreadable','MissingIPv6') {
+        'PeerEmpty','PeerDns','PeerIp','PeerNull','PeerBadType','PeerUnreadable','MissingIPv6') {
     $maximum=32
     . $reducer
     $states=@(foreach ($suffix in 'adapters','ip-configuration','resolvers') {
@@ -85,17 +89,26 @@ foreach ($case in 'Adapter','Address','Resolver','Healthy','IPv6Only','MixedReso
         PeerDns { 'Partial,Complete,Partial' }
         PeerIp { 'Partial,Partial,Complete' }
         PeerNull { 'Partial,Complete,Partial' }
+        PeerBadType { 'Partial,Partial,Partial' }
         PeerUnreadable { 'Partial,Partial,Partial' }
         MissingIPv6 { 'Complete,Partial,Complete' }
         default { 'Complete,Complete,Complete' }
     }
     Assert-Equal $expected ($states -join ',') "only the affected evidence is incomplete for $case"
+    if ($case -eq 'NoIndex' -or ($case -like 'Peer*' -and $case -ne 'PeerUnreadable')) {
+        Assert-Equal 'Virtual Ethernet' $adapters[0].name 'retain valid adapter metadata even when neither index is available'
+        Assert-Equal 'Up' $adapters[0].status 'retain independently observed status'
+        Assert-Equal $true ($null -eq $adapters[0].interfaceIndex) 'do not substitute zero or borrow a peer index'
+    }
     if ($case -eq 'NoIndex') {
-        Assert-Equal 0 ($adapters.Count+$ips.Count+$resolvers.Count) 'never invent an interface index'
+        Assert-Equal 1 $adapters.Count 'retain the only adapter'
+        Assert-Equal 0 ($ips.Count+$resolvers.Count) 'never invent an interface index'
         continue
     }
     if ($case -like 'Peer*') {
-        Assert-Equal 1 $adapters.Count 'only the indexed adapter is admitted'
+        $expectedAdapters=if ($case -eq 'PeerUnreadable') { 1 } else { 2 }
+        Assert-Equal $expectedAdapters $adapters.Count 'retain readable peer adapters independently'
+        Assert-Equal 12 $adapters[-1].interfaceIndex 'healthy peer keeps its own index'
         Assert-Equal 2 $ips.Count 'only IP addresses with a known index survive'
         Assert-Equal 2 $resolvers.Count 'only resolvers with a known index survive'
         $reason=if($case -eq 'PeerUnreadable'){'NETWORK.ADAPTER_SOURCE_FAILED'}else{'NETWORK.ADAPTER_INDEX_UNAVAILABLE'}
@@ -108,7 +121,7 @@ foreach ($case in 'Adapter','Address','Resolver','Healthy','IPv6Only','MixedReso
         Assert-Equal 'NETWORK.IP_CONFIGURATION_INDEX_UNAVAILABLE' $scopes[2].reasonCode 'a missing family index is not a malformed address'
         continue
     }
-    if ($case -ne 'Adapter') {
+    if ($case -ne 'Adapter' -and $case -notlike 'Peer*') {
         Assert-Equal 10000000000L $adapters[0].linkSpeed '64-bit link speeds remain intact'
         Assert-Equal $true (Test-NetworkTopologyItem adapters $adapters[0]) 'adapter row satisfies admission'
     }
@@ -130,4 +143,28 @@ foreach ($case in 'Adapter','Address','Resolver','Healthy','IPv6Only','MixedReso
     foreach ($item in $ips) { Assert-Equal $true (Test-NetworkTopologyItem ipConfigurations $item) 'IP row satisfies admission' }
     foreach ($item in $resolvers) { Assert-Equal $true (Test-NetworkTopologyItem resolvers $item) 'resolver row satisfies admission' }
 }
-'PASS: synthetic Windows interfaces keep independent coverage, valid peers, family indexes and ordered DNS rows.'
+# Exercise the worker wire boundary and the coordinator's independent admission.
+$case='PeerEmpty'
+. $reducer
+$policy=Get-NetworkTopologyPolicy -ConvertFromJsonCommand (Get-Command ConvertFrom-Json -CommandType Cmdlet)
+$payload=New-NetworkTopologySyntheticPayload -Scenario Empty -Policy $policy
+$payload.adapters=$adapters.ToArray()
+$payload.scopeStates[0]=$scopes[0]
+$bytes=[Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Depth 10 -Compress))
+$payload=ConvertFrom-NetworkTopologyTransport $bytes $policy
+Assert-Equal $true (Test-NetworkTopologyCollectorPayload $payload $policy) 'partial adapter evidence is admissible'
+$copy=Copy-NetworkTopologyCollectorPayload $payload $policy
+Assert-Equal 2 $copy.adapters.Count 'retained descriptors survive the wire boundary'
+Assert-Equal $true ($null -eq $copy.adapters[0].interfaceIndex) 'null stays null across normalization'
+Assert-Equal 12 $copy.adapters[1].interfaceIndex 'known index remains typed'
+$payload.scopeStates[0]=New-NetworkTopologyScopeState 'scope:network.adapters'
+Assert-Equal $false (Test-NetworkTopologyCollectorPayload $payload $policy) 'unindexed adapters cannot claim complete coverage'
+$copy=Copy-NetworkTopologyCollectorPayload $payload $policy
+Assert-Equal 'Partial' $copy.scopeStates[0].state 'downgrade inconsistent coverage'
+Assert-Equal 1 $copy.adapters.Count 'reject the inconsistent row while retaining the indexed peer'
+$payload.scopeStates[0]=$scopes[0]
+foreach ($badIndex in -1,'12',$false,2147483648L) {
+    $payload.adapters[0].interfaceIndex=$badIndex
+    Assert-Equal $false (Test-NetworkTopologyCollectorPayload $payload $policy) 'partial evidence still rejects invalid indices'
+}
+'PASS: synthetic Windows interfaces keep independent coverage, valid peers, unknown indices and ordered DNS rows.'

@@ -54,6 +54,8 @@ $inputs = @{
 }
 
 
+$previousLayout = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -PriorPrintLayout @inputs
+Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $previousLayout) '1.1.2 reports remain readable'
 $preview = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -LegacyCoverageText @inputs
 Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $preview) 'six-target preview before the coverage wording correction remains readable'
 $prior = @{}
@@ -114,7 +116,7 @@ foreach ($lang in 'en','es') {
     $report = New-DeviceReadinessReportBytes -Record $variant -ConsoleReportLanguage $lang @inputs
     $text = [Text.Encoding]::UTF8.GetString($report)
     $contract = Test-AssessmentReportContract -ReportBytes $report -Record $variant -ExpectUnicode $true
-    Assert-Equal $true $text.Contains('renderer assessment-report/1.1.2') 'new coverage wording has a distinct rendering identity'
+    Assert-Equal $true $text.Contains('renderer assessment-report/1.1.3') 'consultant print layout has a distinct rendering identity'
     Assert-Equal $true $contract.verified 'reviewed code and text-only observation accepted'
     Assert-Equal $true $text.Contains([Net.WebUtility]::HtmlEncode($attack)) 'hostile markup stays text'
     Assert-Equal $false $text.Contains($attack) 'no raw HTML from observed fields'
@@ -227,6 +229,31 @@ Assert-Equal $true $gapHtml.Contains('Windows could not determine the proxy rout
 Assert-Equal $false $gapHtml.Contains('See Connectivity for the direct TLS chain') 'unknown mode cannot imply service probes'
 $gapEs = New-ConsoleReportHtml -Record $gapRecord -TechnicalHtml '<body></body>' -Language es
 Assert-Equal $true ([Net.WebUtility]::HtmlDecode($gapEs)).Contains('Windows no pudo determinar la ruta del proxy') 'Spanish route failure explained'
+$gapRecord.coverage += @(
+    [pscustomobject]@{scopeId='scope:policy.winrm.auth';state='Unavailable';reasonCode='POLICY.WINRM_AUTH_VALUES_ABSENT'}
+    [pscustomobject]@{scopeId='scope:policy.smartscreen.shell';state='Unavailable';reasonCode='POLICY.SMARTSCREEN_SHELL_VALUE_ABSENT'}
+    [pscustomobject]@{scopeId='scope:policy.winrm.listener';state='Unavailable';reasonCode='POLICY.WINRM_LISTENER_PORT_ABSENT'}
+)
+$gapRecord.coverage[-5].reasonCode='CONNECTIVITY.PROXY_WPAD_NOT_FOUND'
+foreach ($lang in 'en','es') {
+    $report = [Net.WebUtility]::HtmlDecode((New-ConsoleReportHtml -Record $gapRecord -TechnicalHtml '<body></body>' -Language $lang))
+    $expected = if ($lang -eq 'en') { 'No explicit policy · 2','Windows could not discover','no explicit port','Print consultant report','Print all evidence' }
+        else { 'Sin directiva explícita · 2','Windows no pudo detectar','sin puerto explícito','Imprimir informe de consultoría','Imprimir toda la evidencia' }
+    foreach ($phrase in $expected) { Assert-Equal $true $report.Contains($phrase) $phrase }
+    Assert-Equal 2 ([regex]::Matches($report,'class="absent"').Count) 'only checked policy absences are classified'
+    Assert-Equal $true $report.Contains('#inventory button{display:contents}') 'sortable headings remain printable on continuation pages'
+    Assert-Equal $true $report.Contains('body:not(.evidence) #technical') 'ordinary printing omits the raw appendix'
+}
+foreach ($state in 'Denied','Malformed','Failed','Partial','NotApplicable') {
+    Assert-Equal $false (Test-ReportPolicyAbsent $state 'POLICY.WINRM_POLICY_ABSENT') 'failed reads cannot imply policy absence'
+}
+foreach ($code in (Get-WindowsProxyFailureReasons)) {
+    $gapRecord.coverage[-5].reasonCode = $code
+    foreach ($lang in 'en','es') {
+        $html = New-ConsoleReportHtml -Record $gapRecord -TechnicalHtml '<body></body>' -Language $lang
+        Assert-Equal $true $html.Contains('<br><small>' + $code + '</small>') 'every proxy failure includes a translated explanation'
+    }
+}
 $summaryRecord = [pscustomobject]@{
     coverage = @(
         [pscustomobject]@{scopeId='scope:identity.assessment-user-context';state='Unavailable';reasonCode='COLLECTION.IDENTITY_PROCESS_CONTEXT_PROHIBITED'}

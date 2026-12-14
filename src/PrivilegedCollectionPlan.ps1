@@ -2355,7 +2355,7 @@ function Get-LiveEffectivePolicyResult {
     # listener set (policy/compatibility/default expansion and runtime are unknown).
     # Concurrent changes can reorder records; this is never a consistent snapshot.
     # Selector addresses are transient key names only and never enter evidence.
-    $base=$null;$key=$null;$state='Unavailable';$reason='POLICY.WINRM_LISTENER_CONFIG_UNAVAILABLE'
+    $base=$null;$key=$null;$state='Unavailable';$reason='POLICY.WINRM_LISTENER_READ_FAILED'
     try {
         $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
         $key=$base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener',$false)
@@ -2372,7 +2372,10 @@ function Get-LiveEffectivePolicyResult {
                     $status=[WinPCInfoEffectivePolicyNativeSource]::RegEnumKeyEx($key.Handle,$index,$nameBuffer,[ref]$nameLength,[IntPtr]::Zero,[IntPtr]::Zero,[IntPtr]::Zero,[IntPtr]::Zero)
                     if($status -eq 259){break}
                     if($status -eq 5){throw [UnauthorizedAccessException]::new()}
-                    if($status -eq 2){throw [IO.EndOfStreamException]::new()}
+                    if($status -in @(2,1018)){
+                        $reason='POLICY.WINRM_LISTENER_ENUM_CHANGED'
+                        throw [IO.EndOfStreamException]::new()
+                    }
                     if($status -eq 234){throw [IO.InvalidDataException]::new()}
                     if($status -ne 0){throw [ComponentModel.Win32Exception]::new($status)}
                     if($index -eq 32){$overflow=$true;break}
@@ -2391,21 +2394,42 @@ function Get-LiveEffectivePolicyResult {
                         $path='SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener\'+$name
                         $port=Read-WinrmConfigurationDword $path 'Port'
                         $enabled=Read-WinrmConfigurationDword $path 'enabled'
-                        if($null -eq $port -or $null -eq $enabled){throw [IO.EndOfStreamException]::new()}
-                        if($port -lt 1 -or $port -gt 65535 -or $enabled -notin @(0,1)){throw [IO.InvalidDataException]::new()}
-                        $ports.Add($port);$enabledStates.Add(($enabled -ne 0));$transports.Add($selector.Groups[1].Value)
+                        if($null -ne $port){
+                            if($port -lt 1 -or $port -gt 65535){throw [IO.InvalidDataException]::new()}
+                            $ports.Add($port)
+                        }
+                        if($null -ne $enabled){
+                            if($enabled -notin @(0,1)){throw [IO.InvalidDataException]::new()}
+                            $enabledStates.Add(($enabled -ne 0))
+                        }
+                        # A selector alone may be a vanished record. Require at
+                        # least one typed value before retaining its transport.
+                        if($null -ne $port -or $null -ne $enabled){$transports.Add($selector.Groups[1].Value)}
                     }
                     $distinctPorts=@($ports|Select-Object -Unique);$distinctTransports=@($transports|Select-Object -Unique)
                     $distinctEnabled=@($enabledStates|Select-Object -Unique)
-                    $result.winrmState.listenerState=if($distinctEnabled.Count -ne 1){'ConfiguredMixed'}elseif($distinctEnabled[0]){'ConfiguredEnabled'}else{'ConfiguredDisabled'}
-                    # Scalar contract: retain only values shared by every record.
-                    if($distinctPorts.Count -eq 1){$result.winrmState.listenerPort=$distinctPorts[0]}
-                    if($distinctTransports.Count -eq 1){$result.winrmState.listenerTransport=$distinctTransports[0]}
-                    $state='Partial';$reason=if($names.Count -gt 1){'POLICY.WINRM_MULTIPLE_LOCAL_LISTENER_CONFIGS'}else{'POLICY.WINRM_LOCAL_LISTENER_CONFIG_ONLY'}
+                    # A missing DWORD must never become a default or allow a
+                    # subset's value to represent the entire listener set.
+                    $missingPort=$ports.Count -ne $names.Count
+                    $missingEnabled=$enabledStates.Count -ne $names.Count
+                    if(-not $missingEnabled){
+                        $result.winrmState.listenerState=if($distinctEnabled.Count -ne 1){'ConfiguredMixed'}elseif($distinctEnabled[0]){'ConfiguredEnabled'}else{'ConfiguredDisabled'}
+                    }
+                    if(-not $missingPort -and $distinctPorts.Count -eq 1){$result.winrmState.listenerPort=$distinctPorts[0]}
+                    if($transports.Count -eq $names.Count -and $distinctTransports.Count -eq 1){$result.winrmState.listenerTransport=$distinctTransports[0]}
+                    if($null -ne $result.winrmState.listenerState -or $null -ne $result.winrmState.listenerPort -or $null -ne $result.winrmState.listenerTransport){$state='Partial'}
+                    $reason=if($missingPort -and $missingEnabled){'POLICY.WINRM_LISTENER_VALUES_ABSENT'}
+                        elseif($missingPort){'POLICY.WINRM_LISTENER_PORT_ABSENT'}
+                        elseif($missingEnabled){'POLICY.WINRM_LISTENER_ENABLED_ABSENT'}
+                        elseif($names.Count -gt 1){'POLICY.WINRM_MULTIPLE_LOCAL_LISTENER_CONFIGS'}
+                        else{'POLICY.WINRM_LOCAL_LISTENER_CONFIG_ONLY'}
                 }
             }
         }
-    } catch {$state=Get-PlatformFailureState $_;$reason="POLICY.WINRM_LISTENER_CONFIG_$($state.ToUpperInvariant())"}
+    } catch {
+        $state=Get-PlatformFailureState $_
+        if($state -notin @('Unavailable','Failed')){$reason="POLICY.WINRM_LISTENER_CONFIG_$($state.ToUpperInvariant())"}
+    }
     finally {if($null -ne $key){$key.Dispose()};if($null -ne $base){$base.Dispose()}}
     Set-EffectivePolicyScopeState $result @(37) $state $reason
     $smbClientCommand=Get-SecurityCommand Get-SmbClientConfiguration

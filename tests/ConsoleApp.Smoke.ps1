@@ -333,6 +333,27 @@ try {
                 if ($matrix.Result -cne 'true') { throw 'Service evidence is incomplete or hidden' }
                 Invoke-WindowEvents
             }
+            if ($ServiceReview) {
+                # Synthetic only. Exercise the report controls without opening a system print dialog.
+                $pages = @{}
+                foreach ($mode in 'consultant','all','short') {
+                    $select = $web.ExecuteScriptAsync("window.print=()=>{}; document.getElementById('$mode').click(); document.body.classList.contains('evidence') ? 'all' : document.body.classList.contains('summary') ? 'short' : 'consultant'")
+                    Wait-ConsoleState { $select.IsCompleted } 12
+                    if ($select.Result -cne ('"'+$mode+'"')) { throw "Incorrect print mode $mode" }
+                    $pdf = Join-Path $evidence "$mode.pdf"
+                    $job = $web.PrintToPdfAsync($pdf)
+                    Wait-ConsoleState { $job.IsCompleted } 45
+                    if (!$job.Result) { throw "Print failed for $mode" }
+                    $pages[$mode] = [regex]::Matches([Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($pdf)),'/Type\s*/Page\b').Count
+                    Write-Output "$mode PDF pages $($pages[$mode])"
+                    $reset = $web.ExecuteScriptAsync("window.dispatchEvent(new Event('afterprint')); delete window.print; !document.body.matches('.summary,.evidence')")
+                    Wait-ConsoleState { $reset.IsCompleted } 12
+                    if ($reset.Result -cne 'true') { throw 'Print layout persisted after dismissal.' }
+                }
+                if (!$pages.short -or $pages.short -ge $pages.consultant -or $pages.consultant -ge $pages.all) {
+                    throw 'Print options did not produce distinct PDF sizes.'
+                }
+            }
             $preview=[IO.File]::Create((Join-Path $evidence 'Report.png'))
             try {
                 $snapshot=$web.CapturePreviewAsync([Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat]::Png,$preview)

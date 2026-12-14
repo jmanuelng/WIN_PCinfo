@@ -777,6 +777,12 @@ function Get-AssessmentReportOutcomeLabel {
     }
 }
 
+function Test-ReportPolicyAbsent {
+    param([string]$State,[string]$Reason)
+    $State -ceq 'Unavailable' -and
+        $Reason -cmatch '^POLICY\.(SMARTSCREEN_(SHELL|APP_INSTALL)_(KEY|VALUE)_ABSENT|WINRM_(POLICY|AUTH_VALUES)_ABSENT)$'
+}
+
 function Get-AssessmentReportCompleteness {
     param([Parameter(Mandatory)] $Record)
 
@@ -1055,7 +1061,8 @@ function Test-AssessmentReportContract {
     if ($text.Contains('data-review="console-b"')) {
         $interactionVerified = Test-ConsoleReportInteraction -Html $text
         if ($interactionVerified) {
-            $text = $text.Replace((Get-ConsoleReportScript), '')
+            $priorScript = $text.Contains((Get-ConsoleReportScript -Prior))
+            $text = $text.Replace((Get-ConsoleReportScript -Prior:$priorScript), '')
         }
     }
     # Only scan markup in the Console body. Observations are encoded text
@@ -1231,11 +1238,12 @@ function New-DeviceReadinessReportBytes {
         [Parameter()][ValidateSet('Original','ReRendered','ReEvaluated')][string]$DerivationKind = 'Original',
         [Parameter()][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceReportSha256,
         [Parameter()][ValidateSet('', 'en', 'es')][string] $ConsoleReportLanguage = '',
-        [switch] $LegacyCoverageText
+        [switch] $LegacyCoverageText,
+        [switch] $PriorPrintLayout
     )
 
     # Prior reports must be reconstructed exactly for protected reopening.
-    $renderer = if ($LegacyCoverageText) { 'assessment-report/1.1.1' } else { 'assessment-report/1.1.2' }
+    $renderer = if ($LegacyCoverageText) { 'assessment-report/1.1.1' } elseif ($PriorPrintLayout) { 'assessment-report/1.1.2' } else { 'assessment-report/1.1.3' }
     if (($DerivationKind -ne 'Original') -ne (-not [string]::IsNullOrEmpty($SourceReportSha256))) {
         throw 'A derived report requires its source report digest; an original report cannot claim a source report.'
     }
@@ -1921,9 +1929,15 @@ $targetSection
     $reportCompleteness = Get-AssessmentReportCompleteness -Record $Record
     $incompleteCoverage = @($Record.coverage | Where-Object state -ne 'Complete')
     $coverageGroups = [ordered]@{}
+    $policyAbsences = 0
+    $currentLayout = !$PriorPrintLayout -and !$LegacyCoverageText
     foreach ($scope in $Record.coverage) {
         $reason = if ($scope.PSObject.Properties['reasonCode']) { [string]$scope.reasonCode } else { '' }
         $key = [string]$scope.state + $(if ($reason) { ' / ' + $reason })
+        if ($currentLayout -and (Test-ReportPolicyAbsent -State $scope.state -Reason $reason)) {
+            $policyAbsences++
+            $key = 'No explicit policy / ' + $key
+        }
         if (-not $coverageGroups.Contains($key)) { $coverageGroups[$key] = [Collections.Generic.List[string]]::new() }
         $coverageGroups[$key].Add([string]$scope.scopeId)
     }
@@ -1933,7 +1947,12 @@ $targetSection
     })
     $limitationItems = @(
         'This report uses only the validated local Assessment Record plus release-defined rendering inputs. It is advisory and does not provide a compliance verdict, overall score, or automatic remediation.'
-        $(if ($incompleteCoverage.Count -gt 0) {
+        $(if ($currentLayout -and $incompleteCoverage.Count -gt 0) {
+                $notApplicable = @($incompleteCoverage | Where-Object state -eq 'NotApplicable').Count
+                $otherGaps = $incompleteCoverage.Count - $notApplicable - $policyAbsences
+                "No explicit policy · $policyAbsences. Other incomplete checks · $otherGaps. Not applicable · $notApplicable. An absent setting does not establish the effective default. Review scope states and reasons before making changes."
+            }
+            elseif ($incompleteCoverage.Count -gt 0) {
                 "$($incompleteCoverage.Count) coverage scope(s) were not complete. Review Diagnostics and the detailed evidence sections before changing device or tenant state."
             }
             else {
@@ -2213,7 +2232,7 @@ $crossDomainSection
         '</p>(?=\s*(?:<(?:p|h[1-6]|ul|ol|dl|div|details|section|aside|nav|table)\b|</(?:body|div|section|header|main)>))'
     )){$html=[regex]::Replace($html,$pattern,'')}
     if ($ConsoleReportLanguage) {
-        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy -LegacyCoverageText:$LegacyCoverageText
+        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy -LegacyCoverageText:$LegacyCoverageText -PriorPrintLayout:$PriorPrintLayout
     }
     # Return the bounded buffer as one value. Enumerating each byte through
     # PowerShell created a boxed pipeline object per byte and a second buffer.

@@ -1161,11 +1161,27 @@ public static class WinPCInfoWindowsProxy {
     const uint RequestError=0x00200000, Complete=0x01000000, Pending=997;
     delegate void Callback(IntPtr handle, IntPtr context, uint status, IntPtr data, uint length);
     static readonly Callback Notify = OnStatus;
-    static readonly ConcurrentDictionary<IntPtr,TaskCompletionSource<uint>> Active = new();
+    static readonly ConcurrentDictionary<IntPtr,TaskCompletionSource<string>> Active = new();
     static long ticket;
+    static string Failure(uint error, string stage) => error switch {
+        12180 => "WPAD_NOT_FOUND",          // ERROR_WINHTTP_AUTODETECTION_FAILED
+        12167 => "SCRIPT_DOWNLOAD_FAILED",  // ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT
+        12166 => "SCRIPT_INVALID",          // ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT
+        12178 => "SERVICE_ERROR",           // ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR
+        12015 => "AUTH_FAILED",             // ERROR_WINHTTP_LOGIN_FAILURE
+        12002 => "TIMEOUT",                 // ERROR_WINHTTP_TIMEOUT
+        _ => stage
+    };
     static void OnStatus(IntPtr handle, IntPtr context, uint status, IntPtr data, uint length) {
-        // A late native callback can never reference freed managed state.
-        if (Active.TryGetValue(context, out var signal)) signal.TrySetResult(status);
+        if (!Active.TryGetValue(context, out var signal)) return;
+        // WINHTTP_ASYNC_RESULT is valid only during this callback. Read the DWORD
+        // after the pointer-sized API identifier and retain only a closed category.
+        const int ApiGetProxyForUrl=6;
+        string outcome=status==Complete ? "COMPLETE" : "CALLBACK_FAILED";
+        if (status==RequestError && data!=IntPtr.Zero && length>=IntPtr.Size+sizeof(uint) &&
+            Marshal.ReadIntPtr(data)==new IntPtr(ApiGetProxyForUrl))
+            outcome=Failure(unchecked((uint)Marshal.ReadInt32(data,IntPtr.Size)),outcome);
+        signal.TrySetResult(outcome);
     }
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("winhttp.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
@@ -1187,21 +1203,26 @@ public static class WinPCInfoWindowsProxy {
     public static string Resolve(string url,int milliseconds,CancellationToken token) {
         if (token.IsCancellationRequested || milliseconds < 1) return "FAILED";
         var id = new IntPtr(Interlocked.Increment(ref ticket));
-        var signal = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var signal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var session = WinHttpOpen(null,1,IntPtr.Zero,IntPtr.Zero,0x10000000);
-        if (session == IntPtr.Zero) return "FAILED";
+        if (session == IntPtr.Zero) return "SETUP_FAILED";
         IntPtr resolver=IntPtr.Zero;
         try {
             if (WinHttpSetStatusCallback(session,Notify,Complete | RequestError,IntPtr.Zero)==new IntPtr(-1) ||
-                WinHttpCreateProxyResolver(session,out resolver)!=0 || !Active.TryAdd(id,signal)) return "FAILED";
+                WinHttpCreateProxyResolver(session,out resolver)!=0 || !Active.TryAdd(id,signal)) return "SETUP_FAILED";
             var options = new Options {Flags=1, Detect=3, AutoLogon=0};
-            if (token.IsCancellationRequested || WinHttpGetProxyForUrlEx(resolver,url,ref options,id)!=Pending) return "FAILED";
+            if (token.IsCancellationRequested) return "FAILED";
+            uint start=WinHttpGetProxyForUrlEx(resolver,url,ref options,id);
+            if (start!=Pending) return Failure(start,"REQUEST_FAILED");
             if (!signal.Task.Wait(milliseconds,token)) return "TIMEOUT";
-            if (signal.Task.Result!=Complete || WinHttpGetProxyResult(resolver,out Result result)!=0) return "FAILED";
+            if (signal.Task.Result!="COMPLETE") return signal.Task.Result;
+            uint read=WinHttpGetProxyResult(resolver,out Result result);
+            if (read!=0) return Failure(read,"RESULT_FAILED");
             try {
                 // Only the first route is authoritative. Do not walk failover
                 // lists or switch to direct because an earlier proxy failed.
-                if (result.Count==0 || result.Entries==IntPtr.Zero) return "FAILED";
+                if (result.Count==0) return "NO_ROUTE";
+                if (result.Entries==IntPtr.Zero) return "RESULT_FAILED";
                 var entry=Marshal.PtrToStructure<Entry>(result.Entries);
                 if (entry.IsProxy==0) return "DIRECT";
                 if (entry.Scheme!=1 || entry.Port==0 || entry.Host==IntPtr.Zero) return "UNSUPPORTED";
@@ -1229,6 +1250,13 @@ function Invoke-WindowsProxyDiscovery {
     [WinPCInfoWindowsProxy]::Resolve($EndpointUri.AbsoluteUri,$DeadlineMilliseconds,$CancellationToken)
 }
 
+function Get-WindowsProxyFailureReasons {
+    @('CONNECTIVITY.PROXY_WPAD_NOT_FOUND','CONNECTIVITY.PROXY_SCRIPT_DOWNLOAD_FAILED',
+        'CONNECTIVITY.PROXY_SCRIPT_INVALID','CONNECTIVITY.PROXY_SERVICE_ERROR','CONNECTIVITY.PROXY_AUTH_FAILED',
+        'CONNECTIVITY.PROXY_SETUP_FAILED','CONNECTIVITY.PROXY_REQUEST_FAILED','CONNECTIVITY.PROXY_CALLBACK_FAILED',
+        'CONNECTIVITY.PROXY_RESULT_FAILED','CONNECTIVITY.PROXY_NO_ROUTE')
+}
+
 function Resolve-ApprovedWindowsRoute {
     param([Uri]$EndpointUri,[int]$DeadlineMilliseconds,[Threading.CancellationToken]$CancellationToken)
     $reason='CONNECTIVITY.PROXY_DISCOVERY_FAILED'
@@ -1236,6 +1264,12 @@ function Resolve-ApprovedWindowsRoute {
         $route=Invoke-WindowsProxyDiscovery $EndpointUri $DeadlineMilliseconds $CancellationToken
         if($route -isnot [string] -or $route -ceq 'FAILED'){throw 'No route.'}
         if($route -ceq 'TIMEOUT'){$reason='CONNECTIVITY.PROXY_DISCOVERY_TIMEOUT';throw 'Timed out.'}
+        $failures=Get-WindowsProxyFailureReasons
+        $index=[Array]::IndexOf($failures,'CONNECTIVITY.PROXY_'+$route)
+        if($index -ge 0){
+            $reason=$failures[$index]
+            throw 'Windows discovery failed.'
+        }
         $reason='CONNECTIVITY.PROXY_ROUTE_UNSUPPORTED'
         if($route -ceq 'DIRECT'){
             return Resolve-MicrosoftConnectivityProxySelection $EndpointUri $false '' '' $false
@@ -1334,11 +1368,11 @@ function Invoke-MicrosoftConnectivityLiveProbe {
                 if(!$selection.supported){$reason=$selection.proxyReason}
             }
             if (-not $selection.supported -and
-                $reason -cin @('CONNECTIVITY.PROXY_DISCOVERY_FAILED','CONNECTIVITY.PROXY_DISCOVERY_TIMEOUT',
+                $reason -cin ((Get-WindowsProxyFailureReasons) + @('CONNECTIVITY.PROXY_DISCOVERY_FAILED','CONNECTIVITY.PROXY_DISCOVERY_TIMEOUT',
                     'CONNECTIVITY.PROXY_ROUTE_UNSUPPORTED','CONNECTIVITY.PROXY_SCRIPT_AND_AUTODETECT','CONNECTIVITY.PROXY_SCRIPT',
                     'CONNECTIVITY.PROXY_AUTODETECT','CONNECTIVITY.PROXY_SETTINGS_CONFLICT',
                     'CONNECTIVITY.PROXY_SETTINGS_MALFORMED','CONNECTIVITY.PROXY_SETTINGS_UNREADABLE',
-                    'CONNECTIVITY.PROXY_STATIC_UNSUPPORTED')) {
+                    'CONNECTIVITY.PROXY_STATIC_UNSUPPORTED'))) {
                 $routeReasons.Add($reason)
             }
             # A static proxy may reach the service when direct DNS/TCP/TLS is

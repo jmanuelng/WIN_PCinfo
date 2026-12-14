@@ -2,6 +2,7 @@
 # available offline. All evidence enters text nodes through HTML encoding.
 # No record data, dynamic selectors or script URLs enter the program below.
 function Get-ConsoleReportScript {
+    param([switch]$Prior)
     $program = @'
 (() => {
   'use strict';
@@ -140,11 +141,22 @@ function Get-ConsoleReportScript {
   if (target) navigate(target); else refresh();
 })();
 '@
+    # Preserve the exact script and CSP of earlier protected reports.
+    if (!$Prior) {
+        $program += @'
+document.getElementById('consultant').addEventListener('click',()=>window.print());
+document.getElementById('all').addEventListener('click',()=>{
+  document.body.classList.add('evidence');
+  window.addEventListener('afterprint',()=>document.body.classList.remove('evidence'),{once:true});
+},true);
+'@
+    }
     '<script>' + $program.Replace("`r`n","`n") + '</script>'
 }
 
 function Get-ConsoleReportPolicy {
-    $tag = Get-ConsoleReportScript
+    param([switch]$Prior)
+    $tag = Get-ConsoleReportScript -Prior:$Prior
     $source = $tag.Substring(8,$tag.Length-17)
     $hash = [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
     '<meta http-equiv="Content-Security-Policy" content="default-src ''none''; base-uri ''none''; form-action ''none''; style-src ''unsafe-inline''; script-src ''sha256-' + $hash + '''">'
@@ -152,8 +164,9 @@ function Get-ConsoleReportPolicy {
 
 function Test-ConsoleReportInteraction {
     param([string]$Html)
-    $tag = Get-ConsoleReportScript
-    $policy = Get-ConsoleReportPolicy
+    $prior = $Html.Contains((Get-ConsoleReportScript -Prior))
+    $tag = Get-ConsoleReportScript -Prior:$prior
+    $policy = Get-ConsoleReportPolicy -Prior:$prior
     # Check actual tag attributes, never the escaped evidence text between
     # tags. Diagnostic strings may legitimately contain "src=" or "onerror=".
     if ($Html -match '(?is)<body>.*<style\b') { return $false }
@@ -182,6 +195,7 @@ function Test-ConsoleReportBinding {
         $legacy = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.1, English.')
         $inputs = @{
             LegacyCoverageText = $legacy
+            PriorPrintLayout = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.2, English.')
             FirmwarePolicy = Get-FirmwareReadinessPolicy -ConvertFromJsonCommand $convert
             IdentityEnrollmentPolicy = Get-IdentityEnrollmentPolicy -ConvertFromJsonCommand $convert
             AdministratorExposurePolicy = Get-AdministratorExposurePolicy -ConvertFromJsonCommand $convert
@@ -376,7 +390,9 @@ article summary .badge{margin-right:.5rem}
 '@
 }
 function New-ConsoleReportHtml {
-    param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')][string]$Language,$ServicePolicy,[switch]$LegacyCoverageText)
+    param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')][string]$Language,$ServicePolicy,
+        [switch]$LegacyCoverageText,[switch]$PriorPrintLayout)
+    $prior = $LegacyCoverageText -or $PriorPrintLayout
 
     function Label([string]$English,[string]$Spanish) {
         if ($Language -eq 'es') { $Spanish } else { $English }
@@ -588,6 +604,7 @@ function New-ConsoleReportHtml {
             checks = [Collections.Generic.List[string]]::new()
             count = 0
             gaps = 0
+            absent = 0
         }
     }
     $registrations = [ordered]@{}
@@ -630,6 +647,7 @@ function New-ConsoleReportHtml {
         }
     }
     $ordinal = 0
+    $policyAbsences = 0
     foreach ($scope in $Record.coverage) {
         $key = $scope.scopeId -replace '^scope:', ''
         $panel = $panels[(AreaFor $key)]
@@ -639,6 +657,14 @@ function New-ConsoleReportHtml {
             $panel.gaps++
         }
         $reason = if ($scope.PSObject.Properties['reasonCode']) { Enc $scope.reasonCode } else { '—' }
+        # These reads found no configured value. Keep the canonical coverage
+        # state and never infer an effective default, denial or disabled service.
+        if (!$prior -and (Test-ReportPolicyAbsent -State $scope.state -Reason $reason)) {
+            $policyAbsences++
+            $panel.absent++
+            $state = '<strong class="absent">' + (Label 'No explicit policy' 'Sin directiva explícita') +
+                '</strong><br><small>' + (Enc $scope.state) + '</small>'
+        }
         # The preceding renderer exposed some reasons only as diagnostic codes.
         $detail = switch -Exact ($reason) {
             'CONNECTIVITY.PROXY_AUTODETECT' { Label 'Automatic proxy discovery is enabled. HTTP was skipped.' 'La detección automática del proxy está activada. Se omitió HTTP.' }
@@ -665,7 +691,11 @@ function New-ConsoleReportHtml {
                 'CONNECTIVITY.PROXY_ROUTE_UNSUPPORTED' { Label 'The route returned by Windows could not be used safely. HTTP was skipped.' 'La ruta que devolvió Windows no se pudo usar de forma segura. Se omitió HTTP.' }
                 'POLICY.WINRM_LISTENER_CONFIG_UNAVAILABLE' { Label 'The listener configuration could not be read. Whether WinRM accepts connections remains unknown.' 'No se pudo leer la configuración de escucha. Se desconoce si WinRM acepta conexiones.' }
                 'POLICY.WDAC_DEPLOYMENT_CHANNEL_UNKNOWN' { Label 'Windows did not identify how the application control policies were deployed.' 'Windows no indicó cómo se implementaron las directivas de control de aplicaciones.' }
-                'NETWORK.ADAPTER_INDEX_UNAVAILABLE' { Label 'A missing interface index limits which network settings can be linked to an adapter.' 'Falta un índice de interfaz. Esto limita la asociación de la configuración de red con un adaptador.' }
+                'NETWORK.ADAPTER_INDEX_UNAVAILABLE' {
+                    if (!$prior) {
+                        Label 'At least one adapter lacks a usable interface index. Its IP and DNS settings cannot be linked by index.' 'Falta un índice de interfaz válido para al menos un adaptador. No se pueden vincular sus ajustes de IP y DNS por índice.'
+                    } else { Label 'A missing interface index limits which network settings can be linked to an adapter.' 'Falta un índice de interfaz. Esto limita la asociación de la configuración de red con un adaptador.' }
+                }
                 'NETWORK.SECURITY_COMPONENT_OFFLINE_SOURCE_UNAVAILABLE' { Label 'This check has no offline source for network security components. Their presence remains unknown.' 'Esta comprobación no tiene una fuente local para los componentes de seguridad de red. Se desconoce si están presentes.' }
                 'SOFTWARE.ALL_USERS_ACCESS_DENIED' { Label 'Windows denied access to MSIX registrations for all users. The assessed user has a separate check.' 'Windows denegó el acceso a los registros MSIX de todos los usuarios. El usuario evaluado tiene una comprobación independiente.' }
                 { $key -eq 'certificate.service-connectivity' -and $_ -in 'CERTIFICATE.SERVICE_TARGET_ABSENT','CERTIFICATE.PURPOSE_NOT_SELECTED' } {
@@ -678,6 +708,25 @@ function New-ConsoleReportHtml {
                     }
                 }
                 'CERTIFICATE.PURPOSE_ATTRIBUTION_UNAVAILABLE' { Label 'No local root certificate could be attributed to TLS inspection.' 'No se pudo atribuir ningún certificado raíz local a la inspección TLS.' }
+            }
+        }
+        if (!$prior -and !$detail) {
+            $detail = switch -CaseSensitive -Exact ($reason) {
+                'CONNECTIVITY.PROXY_WPAD_NOT_FOUND' { Label 'Windows could not discover a proxy configuration URL. HTTP was skipped.' 'Windows no pudo detectar una URL de configuración del proxy. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_SCRIPT_DOWNLOAD_FAILED' { Label 'Windows could not retrieve the proxy script. HTTP was skipped.' 'Windows no pudo descargar el script de proxy. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_SCRIPT_INVALID' { Label 'Windows could not interpret the proxy script. HTTP was skipped.' 'Windows no pudo interpretar el script de proxy. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_SERVICE_ERROR' { Label 'The Windows proxy service reported an error. HTTP was skipped.' 'El servicio de proxy de Windows informó de un error. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_AUTH_FAILED' { Label 'Proxy discovery could not authenticate. HTTP was skipped.' 'La detección del proxy no pudo autenticarse. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_SETUP_FAILED' { Label 'Windows could not initialize proxy discovery. HTTP was skipped.' 'Windows no pudo iniciar la detección del proxy. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_REQUEST_FAILED' { Label 'Windows could not start the proxy lookup. HTTP was skipped.' 'Windows no pudo iniciar la consulta del proxy. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_CALLBACK_FAILED' { Label 'The Windows proxy lookup failed before returning a route. HTTP was skipped.' 'La consulta del proxy de Windows falló antes de devolver una ruta. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_RESULT_FAILED' { Label 'The route returned by Windows could not be read. HTTP was skipped.' 'No se pudo leer la ruta devuelta por Windows. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_NO_ROUTE' { Label 'Windows returned no proxy route. HTTP was skipped.' 'Windows no devolvió una ruta de proxy. Se omitió HTTP.' }
+                'POLICY.WINRM_LISTENER_PORT_ABSENT' { Label 'At least one listener has no explicit port. Its runtime port is unknown.' 'Se detectó al menos una escucha sin puerto explícito. Se desconoce el puerto en uso.' }
+                'POLICY.WINRM_LISTENER_ENABLED_ABSENT' { Label 'At least one listener has no explicit enabled state. Runtime status is unknown.' 'Al menos una escucha carece de estado de habilitación explícito. Se desconoce su estado en ejecución.' }
+                'POLICY.WINRM_LISTENER_VALUES_ABSENT' { Label 'Listener settings are missing. The port or enabled state could not be confirmed.' 'Faltan ajustes de escucha. No se pudo confirmar el puerto o el estado de habilitación.' }
+                'POLICY.WINRM_LISTENER_ENUM_CHANGED' { Label 'The listener list changed during collection. Verify it again.' 'La lista de escuchas cambió durante la recopilación. Vuelve a comprobarla.' }
+                'POLICY.WINRM_LISTENER_READ_FAILED' { Label 'Windows could not read the listener configuration. Runtime status is unknown.' 'Windows no pudo leer la configuración de escucha. Se desconoce su estado en ejecución.' }
             }
         }
         if ($detail) { $reason = (Enc $detail) + '<br><small>' + $reason + '</small>' }
@@ -750,9 +799,12 @@ function New-ConsoleReportHtml {
             '</h3>' + $coverage
         $values = '<h3 tabindex="-1" id="values' + $Index + '">' + (Label 'Observations' 'Observaciones') + ' · ' + $panel.count + '</h3>' + $observations
         $jump = '<div class="controls jump"><a href="#values' + $Index + '">' + (Label 'Observations' 'Observaciones') +
-            ' · ' + $panel.count + '</a><a href="#checks' + $Index + '">' + (Label 'Incomplete scopes' 'Ámbitos incompletos') +
-            ' · ' + $panel.gaps + '</a><a href="#advice' + $Index + '">' + (Label 'Interpretation and next steps' 'Interpretación y próximos pasos') + '</a></div>'
+            ' · ' + $panel.count + '</a><a href="#checks' + $Index + '">' + $(if ($panel.absent) { Label 'Other gaps' 'Otras comprobaciones incompletas' } else { Label 'Incomplete scopes' 'Ámbitos incompletos' }) +
+            ' · ' + ($panel.gaps - $panel.absent) + '</a><a href="#advice' + $Index + '">' + (Label 'Interpretation and next steps' 'Interpretación y próximos pasos') + '</a></div>'
         $jump
+        if ($panel.absent) {
+            '<p class="note">' + (Label "No explicit policy · $($panel.absent). Effective settings remain unknown." "Sin directiva explícita · $($panel.absent). Se desconoce la configuración efectiva.") + '</p>'
+        }
         if ($Index -eq 7 -and $serviceRows.Count) {
             '<h3>' + (Label 'Microsoft services' 'Servicios de Microsoft') + ' · ' +
                 (Label 'Standard user' 'Usuario estándar') + ' · ' + (Enc $ServicePolicy.catalogVersion) + '</h3>'
@@ -883,12 +935,44 @@ function New-ConsoleReportHtml {
     } else {
         Label 'Preserve a fallback PC and confirm data recovery. Check the Windows Autopilot profile before considering a full wipe.' 'Conservar un equipo de respaldo y confirmar la recuperación de datos. Revisar el perfil de Windows Autopilot antes de considerar un borrado completo.'
     }
+    $coverageSummary = Label "Incomplete scopes $gaps · Denied $denied" "Ámbitos incompletos $gaps · Denegados $denied"
+    $reasonsLink = ' · <a href="#diagnostics">' + (Label 'Reasons' 'Motivos') + '</a>'
+    $printOptions = '<button id="all" class="main">' + (Label 'Print all' 'Imprimir todo') + '</button>'
+    if (!$prior) {
+        $coverageSummary = Label "No explicit policy · $policyAbsences · Other gaps · $($gaps-$policyAbsences) (Denied $denied)" "Sin directiva explícita · $policyAbsences · Otras comprobaciones incompletas · $($gaps-$policyAbsences) (Denegados $denied)"
+        $reasonsLink = '<span class="diagnostic-link">' + $reasonsLink + '</span>'
+        $printOptions = '<button id="consultant" class="main">' + (Label 'Print consultant report' 'Imprimir informe de consultoría') +
+            '</button><button id="all">' + (Label 'Print all evidence' 'Imprimir toda la evidencia') + '</button>'
+        $style += @'
+<style>
+.absent{color:#315a72}
+.print-note{display:none}
+@media print {
+ body:not(.evidence) #technical,body:not(.evidence) .book [id^="values"],
+ body:not(.evidence) .book [id^="values"] + *,body:not(.evidence) article details p:last-child,
+ body > a[href="#top"],body:not(.evidence) #brief .diagnostic-link{display:none!important}
+ body:not(.summary):not(.evidence) .print-note{display:block}
+ body:not(.evidence) article{break-inside:auto;padding:.6rem 0;margin:.6rem 0}
+ body:not(.evidence) .book{margin-top:.5rem}
+ body:not(.evidence) .sheet{border:0;border-radius:0}
+ body:not(.evidence) .sheet th,body:not(.evidence) .sheet td{padding:.2rem}
+ body:not(.evidence) h2,body:not(.evidence) h3,body:not(.evidence) .intro{break-after:avoid}
+ body:not(.evidence) article details,#plan{break-inside:avoid}
+ body:not(.evidence) .sheet td,body:not(.evidence) .sheet th{overflow-wrap:anywhere}
+ /* Chromium repeats plain table headings across pages when sort controls have no print box. */
+ #inventory button{display:contents}
+ body:not(.evidence) #inventory th:first-child{width:22%}
+ body:not(.evidence) #inventory th:nth-child(3){width:18%}
+}
+</style>
+'@
+    }
     $html = @"
 <!doctype html>
 <html lang="$Language" data-review="console-b">
 <head>
 <meta charset="utf-8">
-$(Get-ConsoleReportPolicy)
+$(Get-ConsoleReportPolicy -Prior:$prior)
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WIN-PCInfo · $(Label 'Assessment report' 'Informe de evaluación')</title>
 $style
@@ -897,14 +981,14 @@ $(Get-ConsoleReportStyle)
 <body>
 <a class="skip-link" href="#brief">$(Label 'Skip to findings' 'Ir a los resultados')</a>
 <div id="top" tabindex="-1"><div class="controls"><strong>WIN-PCInfo</strong><span class="badge">$classification</span></div>
-<div id="actions" hidden><button id="short">$(Label 'Print summary' 'Imprimir resumen')</button><button id="all" class="main">$(Label 'Print all' 'Imprimir todo')</button></div></div>
+<div id="actions" hidden><button id="short">$(Label 'Print summary' 'Imprimir resumen')</button>$printOptions</div></div>
 <nav id="areas" aria-label="$(Label 'Report areas' 'Áreas del informe')">$($nav -join '')</nav>
 <section id="brief" tabindex="-1">
 <div class="caption">$(Label 'Assessment report' 'Informe de evaluación') · $(Enc $outcome)</div>
 <h1>$(ShowValue (Fact 'field:device.manufacturer')) $(ShowValue (Fact 'field:device.model'))</h1><p>Windows · $(ShowValue $ed) · $(ShowValue $build) &nbsp; · &nbsp; $join</p>
 <div class="controls"><b>$(Label 'Observations' 'Observaciones') · $($Record.observations.Count)</b><span>$(Label 'Collection scopes' 'Ámbitos de recopilación') · $($Record.coverage.Count)</span><a href="#area5">$appSummary</a></div>
-<small>$network · $(Label "Incomplete scopes $gaps · Denied $denied" "Ámbitos incompletos $gaps · Denegados $denied") · <a href="#diagnostics">$(Label 'Reasons' 'Motivos')</a></small>
-<small>$(Label 'One device. Tenant assignments and cloud reporting remain unverified.' 'Un equipo. Las asignaciones del inquilino y la telemetría en la nube siguen sin verificar.')</small>
+<small>$network · $coverageSummary$reasonsLink</small>
+<small>$(Label 'One device. Tenant assignments and cloud reporting remain unverified.' 'Un equipo. Las asignaciones del inquilino y la telemetría en la nube siguen sin verificar.')</small>$(if (!$prior) { '<small class="print-note">' + (Label 'Consultant report · For individual fields and source records, open the protected report and select Print all evidence.' 'Informe de consultoría · Para consultar los campos y las fuentes, abre el informe protegido y selecciona Imprimir toda la evidencia.') + '</small>' })
 </section>
 <div id="tools" hidden tabindex="-1">
 <div class="controls">
@@ -926,7 +1010,7 @@ $(Get-ConsoleReportStyle)
 <details id="technical" tabindex="-1" open><summary>$(Label 'Technical evidence, sources and diagnostics' 'Evidencia técnica, fuentes y diagnósticos en inglés')</summary>
 <div lang="en">$appendix</div></details>
 <a href="#top">$(Label 'Back to overview' 'Volver al resumen')</a>
-$(Get-ConsoleReportScript)
+$(Get-ConsoleReportScript -Prior:$prior)
 </body>
 </html>
 "@

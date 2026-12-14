@@ -146,6 +146,10 @@
       "ListenerDisabled",
       "ListenerMultiple",
       "ListenerMissing",
+      "ListenerPortMissing",
+      "ListenerEnabledMissing",
+      "ListenerMixedMissing",
+      "ListenerReadFailure",
       "ListenerUnknown",
       "ListenerBadPort",
       "ListenerBound",
@@ -245,6 +249,8 @@
       "Redirect",
       "ProxyBlocked",
       "AutomaticProxy",
+      "WindowsDiscovery",
+      "WindowsDiscoveryFailed",
       "ContextChanged",
       "LocalOnly"
     ]

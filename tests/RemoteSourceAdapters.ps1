@@ -144,6 +144,7 @@ function New-ControlledListenerKey {
             ListenerUnknown {return '*+UNKNOWN'}
             ListenerHttps {return '*+HTTPS'}
             ListenerMultiple {return @('*+HTTP','*+HTTPS')}
+            ListenerMixedMissing {return @('*+HTTP','*+HTTPS')}
             default {return '*+HTTP'}
         }
     }
@@ -156,6 +157,9 @@ function New-ControlledListenerKey {
             if('__CASE__' -eq 'DwordBound' -and -not `$script:ControlledBoundedRead){`$script:ControlledUnsafeRead=`$true}
             if('__CASE__' -eq 'Malformed'){return '1'}
             if('__CASE__' -eq 'ListenerMissing'){return `$null}
+            if('__CASE__' -eq 'ListenerPortMissing' -and `$Name -eq 'Port'){return `$null}
+            if('__CASE__' -eq 'ListenerEnabledMissing' -and `$Name -eq 'enabled'){return `$null}
+            if('__CASE__' -eq 'ListenerMixedMissing' -and `$Name -eq 'Port' -and `$this.Selector -eq '*+HTTPS'){return `$null}
             switch(`$Name){
                 Port {if('__CASE__' -eq 'ListenerBadPort'){return [int]65536};if(`$this.Selector -eq '*+HTTPS'){return [int]5986};[int]47099}
                 enabled {if('__CASE__' -eq 'BooleanRange'){return [int]2};if('__CASE__' -eq 'ListenerDisabled' -or ('__CASE__' -eq 'ListenerMultiple' -and `$this.Selector -eq '*+HTTPS')){return [int]0};[int]1}
@@ -182,6 +186,7 @@ function Read-ControlledListenerName {
     switch('__CASE__'){
         ListenerEnumDenied {return 5}
         ListenerEnumAbsent {return 2}
+        ListenerReadFailure {return 13}
         ListenerNameOversize {`$Length.Value=[uint32]1048576;return 234}
         ListenerNameBadLength {`$Length.Value=[uint32]256;return 0}
     }
@@ -291,6 +296,7 @@ function Assert-RemoteSourceReport {
         if($scope -eq 'winrm.listener'){
             $expected=switch($Scenario){
                 {$_ -in @('Absent','ListenerEmpty','ListenerMissing','ListenerEnumAbsent','Unavailable')} {'Unavailable'}
+                ListenerReadFailure {'Failed'}
                 {$_ -in @('Denied','RegistryDenied','ListenerEnumDenied')} {'Denied'}
                 Unsupported {'Unsupported'}
                 {$_ -in @('Malformed','ListenerUnknown','ListenerBadPort','ListenerNameOversize','ListenerNameBadLength','BooleanRange','DwordOversize')} {'Malformed'}
@@ -301,6 +307,8 @@ function Assert-RemoteSourceReport {
         Assert-Equal $expected @($Record.coverage|Where-Object scopeId -eq "scope:policy.$scope")[0].state "source disposition for $scope"
     }
     if($Scenario -eq 'Absent'){
+        Assert-Equal $true $Html.Contains('No explicit policy / Unavailable / POLICY.WINRM_POLICY_ABSENT') 'technical coverage distinguishes absent values from failures'
+        Assert-Equal $false $Html.Contains('No explicit policy / Unavailable / POLICY.WINRM_LISTENER_KEY_ABSENT') 'missing listener key cannot establish policy'
         foreach($code in 'POLICY.WINRM_POLICY_ABSENT','POLICY.WINRM_AUTH_VALUES_ABSENT','POLICY.WINRM_LISTENER_KEY_ABSENT'){
             Assert-Equal 1 @($Record.coverage | Where-Object { $_.PSObject.Properties['reasonCode'] -and $_.reasonCode -eq $code }).Count 'absence must be distinguishable from an unsuccessful WinRM read'
             Assert-Equal $true $Html.Contains($code) 'WinRM reason survives protected report generation'
@@ -349,6 +357,34 @@ function Assert-RemoteSourceReport {
     if($Scenario -eq 'Configured'){Assert-Equal $true @($Record.observations|Where-Object fieldId -eq 'field:policy.winrm.auth-certificate')[0].value 'explicit service certificate authentication survives actual-source collection and protected reopening'}
     if($Scenario -eq 'CertificateFalse'){Assert-Equal $false @($Record.observations|Where-Object fieldId -eq 'field:policy.winrm.auth-certificate')[0].value 'explicit zero stays observed false'}
     if($Scenario -in @('CertificateAbsent','CertificateDenied','CertificateKind','Absent','Denied','RegistryDenied','Malformed','BooleanRange','DwordOversize')){Assert-Equal 0 @($Record.observations|Where-Object fieldId -eq 'field:policy.winrm.auth-certificate').Count 'missing denied or malformed certificate state never becomes a default'}
+    $listenerReasons=@{
+        ListenerEmpty='POLICY.WINRM_LISTENER_LIST_EMPTY'
+        ListenerMissing='POLICY.WINRM_LISTENER_VALUES_ABSENT'
+        ListenerPortMissing='POLICY.WINRM_LISTENER_PORT_ABSENT'
+        ListenerEnabledMissing='POLICY.WINRM_LISTENER_ENABLED_ABSENT'
+        ListenerMixedMissing='POLICY.WINRM_LISTENER_PORT_ABSENT'
+        ListenerEnumAbsent='POLICY.WINRM_LISTENER_ENUM_CHANGED'
+        ListenerReadFailure='POLICY.WINRM_LISTENER_READ_FAILED'
+    }
+    if($listenerReasons.ContainsKey($Scenario)){
+        $listener=@($Record.coverage|Where-Object scopeId -eq 'scope:policy.winrm.listener')[0]
+        Assert-Equal $listenerReasons[$Scenario] $listener.reasonCode 'listener gap survives protected reopening'
+        Assert-Equal $true $Html.Contains($listener.reasonCode) 'listener reason survives report generation'
+        $observed=@($Record.observations|Where-Object fieldId -like 'field:policy.winrm.listener-*')
+        if($Scenario -in @('ListenerEnabledMissing','ListenerPortMissing','ListenerMixedMissing')){
+            if($Scenario -eq 'ListenerMixedMissing'){
+                Assert-Equal 1 $observed.Count 'a port from one of two listeners cannot represent both'
+            }else{
+                Assert-Equal 2 $observed.Count 'preserve independently observed fields without supplying defaults'
+                Assert-Equal 'HTTP' @($observed|Where-Object fieldId -eq 'field:policy.winrm.listener-transport')[0].value 'explicit transport survives missing values'
+            }
+            if($Scenario -eq 'ListenerEnabledMissing'){
+                Assert-Equal 47099 @($observed|Where-Object fieldId -eq 'field:policy.winrm.listener-port')[0].value 'explicit port survives missing enabled value'
+            }else{
+                Assert-Equal 'ConfiguredEnabled' @($observed|Where-Object fieldId -eq 'field:policy.winrm.listener-state')[0].value 'explicit enablement survives missing port'
+            }
+        }else{Assert-Equal 0 $observed.Count 'no listener values inferred'}
+    }
     if($Scenario -eq 'ListenerHttps'){
         Assert-Equal 'HTTPS' @($Record.observations|Where-Object fieldId -eq 'field:policy.winrm.listener-transport')[0].value 'HTTPS identity survives'
         Assert-Equal 5986 @($Record.observations|Where-Object fieldId -eq 'field:policy.winrm.listener-port')[0].value 'explicit HTTPS port survives'

@@ -11,7 +11,7 @@ function Add-ControlledConnectivitySources {
     foreach($name in @('Get-MicrosoftConnectivityExecutionContext','Invoke-MicrosoftConnectivityDnsPhase','Invoke-MicrosoftConnectivityTcpPhase','Invoke-MicrosoftConnectivityTlsPhase','Invoke-MicrosoftConnectivityHttpPhase')) {
         $ModuleText=$ModuleText.Replace("function $name {","function Unused-$name {")
     }
-    if($Scenario -eq 'WindowsDiscovery'){
+    if($Scenario -in 'WindowsDiscovery','WindowsDiscoveryFailed'){
         # Fixture supplies the explicit operator choice. No Windows resolver
         # runs even if one of the ordinary phase adapters is changed.
         $ModuleText=$ModuleText.Replace('$connectivityContext=if($Request.networkBehavior',
@@ -26,11 +26,12 @@ function Invoke-WindowsProxyDiscovery {
     $state=$script:StatusDeskTransport.State
     if(!$state.ContainsKey('WindowsLookups')){$state.WindowsLookups=0}
     $state.WindowsLookups++
+    if($script:ConnectivityCase -eq 'WindowsDiscoveryFailed'){return 'WPAD_NOT_FOUND'}
     'http://192.0.2.80:8080/'
 }
 function Get-MicrosoftConnectivityExecutionContext {
     param($Policy,[switch]$Synthetic)
-    $automatic=$script:ConnectivityCase -in 'AutomaticProxy','WindowsDiscovery'
+    $automatic=$script:ConnectivityCase -in 'AutomaticProxy','WindowsDiscovery','WindowsDiscoveryFailed'
     $proxy=$script:ConnectivityCase -in @('WindowsProxy','ProxyBlocked','ProxyOnly','ProxyInvalidChain','ProxyTlsFailure','Suspected')
     $address=if($script:ConnectivityCase -eq 'ContextChanged' -and $script:StatusDeskTransport.State.ContainsKey('ConnectivityRequests')){'192.0.2.54'}else{'192.0.2.53'}
     [pscustomobject]@{ resolverState='Available'; resolvers=@($address); routes=@($Policy.endpoints | ForEach-Object {
@@ -90,6 +91,7 @@ function Assert-ConnectivitySourceReport {
         Redirect {@(24,0,'Indeterminate')}
         ProxyBlocked {@(24,0,'Indeterminate')}
         AutomaticProxy {@(18,0,'Indeterminate')}
+        WindowsDiscoveryFailed {@(18,0,'Indeterminate')}
         WindowsDiscovery {@(24,6,'NotObservedWithinCompletedTests')}
         ContextChanged {@(1,0,'Indeterminate')}
         LocalOnly {@(0,0,'Indeterminate')}
@@ -124,6 +126,12 @@ function Assert-ConnectivitySourceReport {
         Assert-Equal 6 $State.WindowsLookups 'one opt-in resolution per target'
         Assert-Equal 6 @($Record.observations | Where-Object { $_.fieldId -eq 'field:connectivity.proxy.state' -and $_.value -eq 'Used' }).Count 'all routes use the resolved proxy'
         Assert-Equal $false $console.Contains('192.0.2.80:8080') 'Windows route remains private'
+    }
+    if($Scenario -eq 'WindowsDiscoveryFailed'){
+        Assert-Equal 6 $State.WindowsLookups 'resolve only the six approved destinations'
+        Assert-Equal $true $console.Contains('CONNECTIVITY.PROXY_WPAD_NOT_FOUND') 'preserve the discovery reason'
+        Assert-Equal $true $console.Contains('Windows could not discover') 'explain the route gap'
+        Assert-Equal 6 @($items|Where-Object value -eq 'NotAttempted').Count 'no direct HTTP fallback'
     }
     if($Scenario -eq 'AutomaticProxy'){
         Assert-Equal $true $console.Contains('Automatic proxy discovery is enabled') 'explain why automatic routing could not be evaluated'

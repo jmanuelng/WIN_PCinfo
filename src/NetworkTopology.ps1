@@ -157,10 +157,18 @@ function ConvertFrom-NetworkTopologyTransport {
 }
 
 function Test-NetworkTopologyItem {
-    param([string]$Kind,$Value)
+    param([string]$Kind,$Value,[switch]$AllowUnknownAdapterIndex)
     $x=$Value
     switch($Kind){
-        'adapters'{return (Test-NetworkTopologyObjectShape $x @('name','description','status','interfaceIndex','linkSpeed','hardwareInterface')) -and (Test-NetworkTopologyString $x.name 256) -and (Test-NetworkTopologyString $x.description 512) -and [string]$x.status -in @('Up','Down','Disconnected','Disabled','Unknown') -and (Test-NetworkTopologyInteger $x.interfaceIndex 0 ([int]::MaxValue)) -and (Test-NetworkTopologyInteger $x.linkSpeed 0 ([long]::MaxValue)) -and ($null -eq $x.hardwareInterface -or $x.hardwareInterface -is [bool])}
+        'adapters' {
+            return (Test-NetworkTopologyObjectShape $x @('name','description','status','interfaceIndex','linkSpeed','hardwareInterface')) -and
+                (Test-NetworkTopologyString $x.name 256) -and (Test-NetworkTopologyString $x.description 512) -and
+                [string]$x.status -in @('Up','Down','Disconnected','Disabled','Unknown') -and
+                (($AllowUnknownAdapterIndex -and $null -eq $x.interfaceIndex) -or
+                    (Test-NetworkTopologyInteger $x.interfaceIndex 0 ([int]::MaxValue))) -and
+                (Test-NetworkTopologyInteger $x.linkSpeed 0 ([long]::MaxValue)) -and
+                ($null -eq $x.hardwareInterface -or $x.hardwareInterface -is [bool])
+        }
         'profiles'{return (Test-NetworkTopologyObjectShape $x @('name','category','ipv4Connectivity','ipv6Connectivity','interfaceIndex')) -and (Test-NetworkTopologyString $x.name 256) -and [string]$x.category -in @('Public','Private','DomainAuthenticated','Unknown') -and (Test-NetworkTopologyString $x.ipv4Connectivity 32) -and (Test-NetworkTopologyString $x.ipv6Connectivity 32) -and (Test-NetworkTopologyInteger $x.interfaceIndex 0 ([int]::MaxValue))}
         'ipConfigurations'{return (Test-NetworkTopologyObjectShape $x @('interfaceIndex','addressFamily','address','prefixLength','defaultGateway')) -and (Test-NetworkTopologyInteger $x.interfaceIndex 0 ([int]::MaxValue)) -and [string]$x.addressFamily -in @('IPv4','IPv6') -and (Test-NetworkTopologyString $x.address 64) -and (Test-NetworkTopologyInteger $x.prefixLength 0 128) -and (Test-NetworkTopologyString $x.defaultGateway 64 -AllowNull)}
         'routes'{return (Test-NetworkTopologyObjectShape $x @('addressFamily','destinationPrefix','nextHop','interfaceIndex','metric')) -and [string]$x.addressFamily -in @('IPv4','IPv6') -and (Test-NetworkTopologyString $x.destinationPrefix 80) -and (Test-NetworkTopologyString $x.nextHop 64) -and (Test-NetworkTopologyInteger $x.interfaceIndex 0 ([int]::MaxValue)) -and (Test-NetworkTopologyInteger $x.metric ([int]::MinValue) ([int]::MaxValue))}
@@ -191,9 +199,11 @@ function Test-NetworkTopologyCollectorPayload {
             }
             if($Payload.executionContext -ne $expectedContext){return $false}
         }
+        # Unknown indices are valid only for independently partial adapter coverage.
+        $partialAdapters=@($Payload.scopeStates | Where-Object { $_.scopeId -eq 'scope:network.adapters' -and $_.state -eq 'Partial' }).Count -eq 1
         $projected=0L
         foreach($kind in 'adapters','profiles','ipConfigurations','routes','resolvers','vpnComponents','securityComponents','connections'){
-            foreach($x in @($Payload.$kind)){if(-not (Test-NetworkTopologyItem $kind $x)){return $false}}
+            foreach($x in @($Payload.$kind)){if(-not (Test-NetworkTopologyItem $kind $x -AllowUnknownAdapterIndex:$partialAdapters)){return $false}}
             $projected += 4608L * @($Payload.$kind).Count
             $projected += 2L * [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $Payload.$kind -Depth 8 -Compress))
             if ($projected -gt [long]$Policy.collector.projectedMaximumBytes) { return $false }
@@ -236,9 +246,10 @@ function ConvertTo-NetworkTopologyAttemptPayload {
     if(-not (Test-NetworkTopologyCollectorPayload -Payload $base -Policy $Policy)){throw 'The Network Topology attempt context or coverage is outside the frozen contract.'}
     $states=@($Payload.scopeStates|ForEach-Object {[pscustomobject][ordered]@{scopeId=[string]$_.scopeId;state=[string]$_.state;reasonCode=[string]$_.reasonCode}})
     $scopeByCollection=@{adapters='scope:network.adapters';profiles='scope:network.connection-profiles';ipConfigurations='scope:network.ip-configuration';routes='scope:network.routes';resolvers='scope:network.resolvers';vpnComponents='scope:network.vpn-components';securityComponents='scope:network.security-components';connections='scope:network.local-connections'}
+    $partialAdapters=@($states | Where-Object { $_.scopeId -eq 'scope:network.adapters' -and $_.state -eq 'Partial' }).Count -eq 1
     $accepted=@{}
     foreach($kind in $scopeByCollection.Keys){
-        $accepted[$kind]=@($Payload.$kind|Where-Object {Test-NetworkTopologyItem $kind $_})
+        $accepted[$kind]=@($Payload.$kind|Where-Object {Test-NetworkTopologyItem $kind $_ -AllowUnknownAdapterIndex:$partialAdapters})
         if($accepted[$kind].Count -ne @($Payload.$kind).Count){
             $scope=@($states|Where-Object scopeId -eq $scopeByCollection[$kind])[0]
             if($scope.state -eq 'Complete'){$scope.state='Partial';$scope.reasonCode='NETWORK.SOURCE_VALUE_MALFORMED'}
@@ -426,27 +437,29 @@ try {
         foreach ($family in 'IPv4','IPv6') {
             try {
                 $details=if ($family -eq 'IPv4') { $properties.GetIPv4Properties() } else { $properties.GetIPv6Properties() }
-                if ($null -ne $details -and $null -ne $details.Index -and [int]$details.Index -ge 0) {
-                    $indexes[$family]=[int]$details.Index
+                if ($null -ne $details) {
+                    $candidate=$details.Index
+                    if ($candidate -is [int] -and $candidate -ge 0) { $indexes[$family]=$candidate }
                 }
             } catch { continue }
         }
-        if (-not $indexes.Count) {
+        # Missing both indices limits correlation, not the independent adapter facts.
+        # A null index projects to SourceReportedUnknown. It cannot link an IP or DNS row.
+        $index=if ($indexes.ContainsKey('IPv4')) { $indexes['IPv4'] } else { $indexes['IPv6'] }
+        if ($null -eq $index) {
             Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_INDEX_UNAVAILABLE'
-        } else {
-            try {
-                if (-not (Valid-Text $nic.Name 256) -or -not (Valid-Text $nic.Description 512) -or $null -eq $nic.Speed) {
-                    throw 'Invalid adapter metadata'
-                }
-                $index=if ($indexes.ContainsKey('IPv4')) { $indexes.IPv4 } else { $indexes.IPv6 }
-                $status=switch ([string]$nic.OperationalStatus) { 'Up'{'Up'}; 'Down'{'Down'}; 'NotPresent'{'Disconnected'}; default{'Unknown'} }
-                $hardware=if ($nic.NetworkInterfaceType -in @([Net.NetworkInformation.NetworkInterfaceType]::Loopback,[Net.NetworkInformation.NetworkInterfaceType]::Tunnel)) { $false } else { $null }
-                Add-Bounded $adapters ([pscustomobject][ordered]@{
-                    name=[string]$nic.Name;description=[string]$nic.Description;status=$status;interfaceIndex=$index
-                    linkSpeed=[Math]::Max(0L,[long]$nic.Speed);hardwareInterface=$hardware
-                }) $maximum $scopes 'scope:network.adapters'
-            } catch { Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_MALFORMED' }
         }
+        try {
+            if (-not (Valid-Text $nic.Name 256) -or -not (Valid-Text $nic.Description 512) -or $null -eq $nic.Speed) {
+                throw 'Invalid adapter metadata'
+            }
+            $status=switch ([string]$nic.OperationalStatus) { 'Up'{'Up'}; 'Down'{'Down'}; 'NotPresent'{'Disconnected'}; default{'Unknown'} }
+            $hardware=if ($nic.NetworkInterfaceType -in @([Net.NetworkInformation.NetworkInterfaceType]::Loopback,[Net.NetworkInformation.NetworkInterfaceType]::Tunnel)) { $false } else { $null }
+            Add-Bounded $adapters ([pscustomobject][ordered]@{
+                name=[string]$nic.Name;description=[string]$nic.Description;status=$status;interfaceIndex=$index
+                linkSpeed=[Math]::Max(0L,[long]$nic.Speed);hardwareInterface=$hardware
+            }) $maximum $scopes 'scope:network.adapters'
+        } catch { Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_MALFORMED' }
 
         $gateways=@{}
         try {
