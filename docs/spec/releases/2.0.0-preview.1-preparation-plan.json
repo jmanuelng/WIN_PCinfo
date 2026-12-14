@@ -12,6 +12,7 @@
     { "operationId": "observe-local-administrators", "capabilityId": "CAP-0007", "kind": "Collection", "phase": "PrivilegedCollection", "context": "Administrator", "network": "None" },
     { "operationId": "observe-effective-policy", "capabilityId": "CAP-0008", "kind": "Collection", "phase": "PrivilegedCollection", "context": "Administrator", "network": "None" },
     { "operationId": "observe-installed-software", "capabilityId": "CAP-0009", "kind": "Collection", "phase": "StandardCollection", "context": "StandardUser", "network": "None" },
+    { "operationId": "observe-msix-all-users", "capabilityId": "CAP-0009", "kind": "Collection", "phase": "PrivilegedCollection", "context": "Administrator", "network": "None" },
     { "operationId": "observe-user-dependencies", "capabilityId": "CAP-0010", "kind": "Collection", "phase": "StandardCollection", "context": "StandardUser", "network": "None" },
     { "operationId": "observe-network-context", "capabilityId": "CAP-0011", "kind": "Collection", "phase": "StandardCollection", "context": "StandardUser", "network": "None" },
     { "operationId": "test-microsoft-connectivity", "capabilityId": "CAP-0012", "kind": "Collection", "phase": "StandardCollection", "context": "StandardUser", "network": "MicrosoftConnectivityEnabledOnly" },

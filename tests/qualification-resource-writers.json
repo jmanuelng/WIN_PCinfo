@@ -1,7 +1,7 @@
 {
   "kind": "ControlledAssessmentClosedDiskWriterInventory",
   "version": "1.2.0",
-  "candidateSha256": "91031c8f4a529fe143b1d4eaf4e431bb4ac86c49b4187dc8f7621e9f55f3bc81",
+  "candidateSha256": "75bd9c86de64a508acbae98bfe4b528be3cdd6549bcfa11c37639984a5bb4bb2",
   "harnessSha256": "24419552407d554ad409197fa5e7744505b35cffd89af118c1c983b3267a2e86",
   "scope": "OrdinaryControlledAssessmentWpfViewingAndFinitePrivilegedFaultWitnesses",
   "writers": [
@@ -39,7 +39,7 @@
     },
     {
       "path": "tests/ConnectivitySourceAdapters.ps1",
-      "sha256": "834b89f4fea3a42538d1e8408ab47cbd2ffd702309129d2df4ccaac17e606b77"
+      "sha256": "bdb24c0dcd130811b82abec142daad08c2a5ad23a743f92c60ebd403b56f9c12"
     },
     {
       "path": "tests/IdentitySourceAdapters.ps1",
@@ -79,7 +79,7 @@
     },
     {
       "path": "tests/SoftwareSourceAdapters.ps1",
-      "sha256": "c3bf02201f35816abff503eb0997ae1cf4f6238fc7ba2ca55f14bac495124ff5"
+      "sha256": "04ded581b655f3f8883633217c70205f294a997d78f6bbd34bdae685e17ba3a1"
     },
     {
       "path": "tests/SoftwareSourceBoundary.ps1",

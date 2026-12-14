@@ -11,7 +11,8 @@
   "operations": [
     { "operationId": "observe-firmware-tpm", "context": "Administrator", "parameterContract": "ClosedEmptyObject" },
     { "operationId": "observe-local-administrators", "context": "Administrator", "parameterContract": "ClosedEmptyObject" },
-    { "operationId": "observe-effective-policy", "context": "Administrator", "parameterContract": "ClosedEmptyObject" }
+    { "operationId": "observe-effective-policy", "context": "Administrator", "parameterContract": "ClosedEmptyObject" },
+    { "operationId": "observe-msix-all-users", "context": "Administrator", "parameterContract": "ClosedEmptyObject" }
   ],
   "channel": {
     "pipeNamePrefix": "WINPCInfo-PrivilegedCollectionPlan-v1-",
@@ -22,14 +23,14 @@
     "acl": "InitiatingUserAndAdministrators",
     "requirePeerProcessId": true,
     "requireArtifactDigest": true,
-    "assessmentEvidenceContract": "FirmwareTpmLocalAdministratorsAndEffectivePolicyProjectionV1"
+    "assessmentEvidenceContract": "FirmwareTpmLocalAdministratorsEffectivePolicyAndMachineMsixProjectionV1"
   },
   "worker": {
     "executableResolver": "ActivePowerShellHost",
     "executableFileName": "pwsh.exe",
     "signerCommonName": "Microsoft Corporation",
     "payloadKind": "CompressedInlineReleaseSource",
-    "payloadSha256": "825f4d5cafa4bc6c16587223663481aef86d9a3e7742ec793cbf1b3bd21e57b0"
+    "payloadSha256": "35908af2c41d911d5a96bc6f19445eb3bc88f959ccd9b76934acf912ecba504d"
   },
   "deadlines": {
     "connectMaximumMilliseconds": 300000,

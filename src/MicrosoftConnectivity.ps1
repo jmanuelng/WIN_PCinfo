@@ -65,6 +65,10 @@ function Test-MicrosoftConnectivityApprovedContext {
     if ((Get-MicrosoftConnectivityContextDigest $Policy) -cne
         (Get-MicrosoftConnectivityContextDigest $releasePolicy)) { return $false }
     $current=Get-MicrosoftConnectivityExecutionContext -Policy $Policy
+    if($ConnectivityContext.PSObject.Properties['windowsDiscovery']){
+        if($ConnectivityContext.windowsDiscovery -isnot [bool] -or !$ConnectivityContext.windowsDiscovery){return $false}
+        $current|Add-Member NoteProperty windowsDiscovery $true
+    }
     if($ConnectivityContext.PSObject.Properties['consentNonce']){
         $current|Add-Member NoteProperty consentNonce $ConnectivityContext.consentNonce
     }
@@ -485,7 +489,8 @@ function Invoke-MicrosoftConnectivityCollection {
         [string] $NetworkBehavior,
         [Parameter()] [switch] $Live,
         [Parameter()] $ConnectivityContext,
-        [Parameter()] [string] $ContextDigest
+        [Parameter()] [string] $ContextDigest,
+        [Threading.CancellationToken] $CancellationToken = [Threading.CancellationToken]::None
     )
     $started = [DateTimeOffset]::UtcNow
     if ($Live) {
@@ -496,7 +501,7 @@ function Invoke-MicrosoftConnectivityCollection {
             $value
         }
         else {
-            Invoke-MicrosoftConnectivityLiveProbe -Policy $Policy -ConnectivityContext $ConnectivityContext -ContextDigest $ContextDigest
+            Invoke-MicrosoftConnectivityLiveProbe -Policy $Policy -ConnectivityContext $ConnectivityContext -ContextDigest $ContextDigest -CancellationToken $CancellationToken
         }
     }
     else {
@@ -813,9 +818,8 @@ function Resolve-MicrosoftConnectivityProxySelection {
             proxyState = 'Unavailable'; proxy = $null
         }
     }
-    # PAC and WPAD are deliberately unsupported: evaluating either can resolve
-    # or download an undeclared destination. An honest partial result is safer
-    # than silently widening the immutable endpoint catalog.
+    # The static parser never runs automatic discovery. A separate consent
+    # gate permits Windows to resolve WPAD during the live HTTP phase only.
     if ($AutomaticConfigurationPresent) { return & $unavailable }
     if (-not $ProxyEnabled) {
         return [pscustomobject]@{
@@ -946,6 +950,10 @@ function Get-MicrosoftConnectivityProxySelection {
         $scriptConfigured=($flags -band 4) -or -not [string]::IsNullOrWhiteSpace($autoUrl)
         $discovery=($flags -band 8) -ne 0
         if($scriptConfigured -or $discovery){
+            if($proxyEnabled -or ($flags -band 2)){
+                $reason='CONNECTIVITY.PROXY_SETTINGS_CONFLICT'
+                throw 'Mixed manual and automatic modes are not supported.'
+            }
             $reason=if($scriptConfigured -and $discovery){'CONNECTIVITY.PROXY_SCRIPT_AND_AUTODETECT'}
                 elseif($scriptConfigured){'CONNECTIVITY.PROXY_SCRIPT'}
                 else{'CONNECTIVITY.PROXY_AUTODETECT'}
@@ -1123,15 +1131,135 @@ function Get-MicrosoftConnectivityScopeDisposition {
     [pscustomobject]@{ state = 'Partial'; reason = $reason }
 }
 
+function Initialize-WindowsProxyDiscovery {
+    if ('WinPCInfoWindowsProxy' -as [type]) { return }
+    Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+public static class WinPCInfoWindowsProxy {
+    // WinHTTP runs discovery as the standard user. No automatic logon, no
+    // supplied PAC URL, no retries, and no independently selected fallback.
+    [StructLayout(LayoutKind.Sequential)]
+    struct Options {
+        public uint Flags, Detect;
+        public IntPtr ConfigUrl, Reserved;
+        public uint ReservedValue;
+        public int AutoLogon;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Result { public uint Count; public IntPtr Entries; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Entry {
+        public int IsProxy, Bypass, Scheme;
+        public IntPtr Host;
+        public ushort Port;
+    }
+    const uint RequestError=0x00200000, Complete=0x01000000, Pending=997;
+    delegate void Callback(IntPtr handle, IntPtr context, uint status, IntPtr data, uint length);
+    static readonly Callback Notify = OnStatus;
+    static readonly ConcurrentDictionary<IntPtr,TaskCompletionSource<uint>> Active = new();
+    static long ticket;
+    static void OnStatus(IntPtr handle, IntPtr context, uint status, IntPtr data, uint length) {
+        // A late native callback can never reference freed managed state.
+        if (Active.TryGetValue(context, out var signal)) signal.TrySetResult(status);
+    }
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("winhttp.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
+    static extern IntPtr WinHttpOpen(string agent,uint access,IntPtr proxy,IntPtr bypass,uint flags);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("winhttp.dll")] static extern IntPtr WinHttpSetStatusCallback(IntPtr session,Callback callback,uint flags,IntPtr reserved);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("winhttp.dll")] static extern uint WinHttpCreateProxyResolver(IntPtr session,out IntPtr resolver);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("winhttp.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
+    static extern uint WinHttpGetProxyForUrlEx(IntPtr resolver,string url,ref Options options,IntPtr context);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("winhttp.dll")] static extern uint WinHttpGetProxyResult(IntPtr resolver,out Result result);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("winhttp.dll")] static extern void WinHttpFreeProxyResult(ref Result result);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("winhttp.dll")] static extern bool WinHttpCloseHandle(IntPtr handle);
+
+    public static string Resolve(string url,int milliseconds,CancellationToken token) {
+        if (token.IsCancellationRequested || milliseconds < 1) return "FAILED";
+        var id = new IntPtr(Interlocked.Increment(ref ticket));
+        var signal = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = WinHttpOpen(null,1,IntPtr.Zero,IntPtr.Zero,0x10000000);
+        if (session == IntPtr.Zero) return "FAILED";
+        IntPtr resolver=IntPtr.Zero;
+        try {
+            if (WinHttpSetStatusCallback(session,Notify,Complete | RequestError,IntPtr.Zero)==new IntPtr(-1) ||
+                WinHttpCreateProxyResolver(session,out resolver)!=0 || !Active.TryAdd(id,signal)) return "FAILED";
+            var options = new Options {Flags=1, Detect=3, AutoLogon=0};
+            if (token.IsCancellationRequested || WinHttpGetProxyForUrlEx(resolver,url,ref options,id)!=Pending) return "FAILED";
+            if (!signal.Task.Wait(milliseconds,token)) return "TIMEOUT";
+            if (signal.Task.Result!=Complete || WinHttpGetProxyResult(resolver,out Result result)!=0) return "FAILED";
+            try {
+                // Only the first route is authoritative. Do not walk failover
+                // lists or switch to direct because an earlier proxy failed.
+                if (result.Count==0 || result.Entries==IntPtr.Zero) return "FAILED";
+                var entry=Marshal.PtrToStructure<Entry>(result.Entries);
+                if (entry.IsProxy==0) return "DIRECT";
+                if (entry.Scheme!=1 || entry.Port==0 || entry.Host==IntPtr.Zero) return "UNSUPPORTED";
+                int length=0;
+                while (length<=253 && Marshal.ReadInt16(entry.Host,2*length)!=0) length++;
+                if (length==0 || length>253) return "UNSUPPORTED";
+                string host=Marshal.PtrToStringUni(entry.Host,length);
+                var kind=Uri.CheckHostName(host);
+                if (kind!=UriHostNameType.Dns && kind!=UriHostNameType.IPv4) return "UNSUPPORTED";
+                return "http://"+host+":"+entry.Port+"/";
+            } finally { WinHttpFreeProxyResult(ref result); }
+        } finally {
+            Active.TryRemove(id,out _);
+            if (resolver!=IntPtr.Zero) WinHttpCloseHandle(resolver);
+            WinHttpCloseHandle(session);
+        }
+    }
+}
+'@
+}
+
+function Invoke-WindowsProxyDiscovery {
+    param([Uri]$EndpointUri,[int]$DeadlineMilliseconds,[Threading.CancellationToken]$CancellationToken)
+    Initialize-WindowsProxyDiscovery
+    [WinPCInfoWindowsProxy]::Resolve($EndpointUri.AbsoluteUri,$DeadlineMilliseconds,$CancellationToken)
+}
+
+function Resolve-ApprovedWindowsRoute {
+    param([Uri]$EndpointUri,[int]$DeadlineMilliseconds,[Threading.CancellationToken]$CancellationToken)
+    $reason='CONNECTIVITY.PROXY_DISCOVERY_FAILED'
+    try {
+        $route=Invoke-WindowsProxyDiscovery $EndpointUri $DeadlineMilliseconds $CancellationToken
+        if($route -isnot [string] -or $route -ceq 'FAILED'){throw 'No route.'}
+        if($route -ceq 'TIMEOUT'){$reason='CONNECTIVITY.PROXY_DISCOVERY_TIMEOUT';throw 'Timed out.'}
+        $reason='CONNECTIVITY.PROXY_ROUTE_UNSUPPORTED'
+        if($route -ceq 'DIRECT'){
+            return Resolve-MicrosoftConnectivityProxySelection $EndpointUri $false '' '' $false
+        }
+        if($route -cnotmatch '\Ahttp://[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}/\z'){throw 'Unsupported proxy.'}
+        $choice=Resolve-MicrosoftConnectivityProxySelection $EndpointUri $true $route '' $false
+        if(!$choice.supported -or $choice.transportMode -cne 'WindowsProxy' -or
+            $choice.proxy.Address.IsLoopback){throw 'Unsafe automatic route.'}
+        return $choice
+    }catch{
+        [pscustomobject]@{supported=$false;proxyState='Unavailable';transportMode='Indeterminate';proxy=$null;proxyReason=$reason}
+    }
+}
+
 function Invoke-MicrosoftConnectivityLiveProbe {
-    param([Parameter(Mandatory)] $Policy,$ConnectivityContext,[string]$ContextDigest)
+    param([Parameter(Mandatory)] $Policy,$ConnectivityContext,[string]$ContextDigest,
+        [Threading.CancellationToken] $CancellationToken = [Threading.CancellationToken]::None)
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $results = [Collections.Generic.List[object]]::new()
     $routeReasons = [Collections.Generic.List[string]]::new()
     $requestCount = 0
     foreach ($endpoint in @($Policy.endpoints)) {
         $item = New-MicrosoftConnectivityEndpointResult -Endpoint $endpoint -TransportMode Direct
-        if (-not (Test-MicrosoftConnectivityApprovedContext -Policy $Policy -ConnectivityContext $ConnectivityContext -ContextDigest $ContextDigest)) {
+        if ($CancellationToken.IsCancellationRequested -or -not (Test-MicrosoftConnectivityApprovedContext -Policy $Policy -ConnectivityContext $ConnectivityContext -ContextDigest $ContextDigest)) {
             $item.dnsState='Unavailable'
             if($item.enrollmentDnsState -ne 'NotApplicable'){$item.enrollmentDnsState='Unavailable'}
             $results.Add($item); continue
@@ -1190,16 +1318,32 @@ function Invoke-MicrosoftConnectivityLiveProbe {
             }
             $item.transportMode = [string] $selection.transportMode
             $item.proxyState = [string] $selection.proxyState
-            if (-not $selection.supported -and $route.PSObject.Properties['proxyReason'] -and
-                $route.proxyReason -cin @('CONNECTIVITY.PROXY_SCRIPT_AND_AUTODETECT','CONNECTIVITY.PROXY_SCRIPT',
+            $reason=if($route.PSObject.Properties['proxyReason']){[string]$route.proxyReason}else{''}
+            if ($reason -ceq 'CONNECTIVITY.PROXY_AUTODETECT' -and !$selection.supported -and
+                $ConnectivityContext.PSObject.Properties['windowsDiscovery'] -and $ConnectivityContext.windowsDiscovery -eq $true) {
+                $selection=Resolve-ApprovedWindowsRoute ([Uri]$endpoint.uri) ([Math]::Min(20000,$remaining)) $CancellationToken
+                $remaining=[int]$Policy.collector.deadlineMilliseconds - [int]$watch.ElapsedMilliseconds
+                # Resolution can take time. Consent drift or cancellation during
+                # discovery must suppress the send even for an explicit DIRECT.
+                if($CancellationToken.IsCancellationRequested -or $remaining -le 0 -or
+                    !(Test-MicrosoftConnectivityApprovedContext $Policy $ConnectivityContext $ContextDigest)){
+                    $results.Add($item);continue
+                }
+                $item.transportMode=[string]$selection.transportMode
+                $item.proxyState=[string]$selection.proxyState
+                if(!$selection.supported){$reason=$selection.proxyReason}
+            }
+            if (-not $selection.supported -and
+                $reason -cin @('CONNECTIVITY.PROXY_DISCOVERY_FAILED','CONNECTIVITY.PROXY_DISCOVERY_TIMEOUT',
+                    'CONNECTIVITY.PROXY_ROUTE_UNSUPPORTED','CONNECTIVITY.PROXY_SCRIPT_AND_AUTODETECT','CONNECTIVITY.PROXY_SCRIPT',
                     'CONNECTIVITY.PROXY_AUTODETECT','CONNECTIVITY.PROXY_SETTINGS_CONFLICT',
                     'CONNECTIVITY.PROXY_SETTINGS_MALFORMED','CONNECTIVITY.PROXY_SETTINGS_UNREADABLE',
                     'CONNECTIVITY.PROXY_STATIC_UNSUPPORTED')) {
-                $routeReasons.Add($route.proxyReason)
+                $routeReasons.Add($reason)
             }
             # A static proxy may reach the service when direct DNS/TCP/TLS is
             # blocked. Direct HTTP requires the completed direct prerequisites.
-            if ([bool] $selection.supported -and
+            if (!$CancellationToken.IsCancellationRequested -and [bool] $selection.supported -and
                 ($selection.transportMode -eq 'WindowsProxy' -or $item.tlsState -eq 'Succeeded')) {
                 $requestCount++
                 $http = Invoke-MicrosoftConnectivityHttpPhase -Endpoint $endpoint `

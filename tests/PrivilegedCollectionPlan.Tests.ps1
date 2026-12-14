@@ -8,6 +8,127 @@ $repositoryRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $repositoryRoot 'src/Contracts.ps1')
 . (Join-Path $repositoryRoot 'src/PrivilegedCollectionPlan.ps1')
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $repositoryRoot 'src/SoftwareInventory.ps1')
+
+# Exercise the production package projection and bounded transport using
+# SDK-shaped synthetic objects. No package query or elevated token is used.
+& {
+    $worker=Get-PrivilegedCollectionWorkerSource
+    function Get-MsixSection($start,$stop) {
+        $a=$worker.IndexOf($start); $b=$worker.IndexOf($stop,$a)
+        if ($a -lt 0 -or $b -le $a) { throw 'Worker projection boundary changed.' }
+        $worker.Substring($a,$b-$a)
+    }
+    $source=@'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class ControlledMachinePackages
+{
+    public static int Count, Index, Closed;
+    private const string Manager="9a7d4b65-5e8f-4fc7-a2e5-7f6925cb8b53";
+    private const string Package2="a6612fb6-7688-4ace-95fb-359538e7aa01";
+    private const string Package3="5f738b61-f86a-4917-93d1-f1ee9d3b35d9";
+    private const string Package4="65aed1ae-b95b-450c-882b-6255187f397e";
+    private struct VersionParts { public int Major, Minor, Build, Revision; }
+    private static int RoInitialize(uint mode) { Index=0; return 0; }
+    private static void RoUninitialize() { Closed++; }
+    private static Reference Activate() { return new Reference("Root"); }
+    private sealed class Reference : IDisposable
+    {
+        private string kind;
+        public Reference(string value) { kind=value; }
+        public void Dispose() { kind=null; }
+        public Reference Query(string id) {
+            if (kind=="Root" && id==Manager) return new Reference("Manager");
+            if (kind=="Item" && (id==Package2 || id==Package3 || id==Package4)) return new Reference(id);
+            throw new Exception("Unexpected interface");
+        }
+        public Reference Child(int slot) {
+            if (kind=="Manager" && slot==11) {
+                if(Count==-1) throw new UnauthorizedAccessException();
+                if(Count==-2) throw new InvalidOperationException();
+                return new Reference("Items");
+            }
+            if (kind=="Items" && slot==6) return new Reference("Iterator");
+            if (kind=="Iterator" && slot==6) return new Reference("Item");
+            if (kind=="Item" && slot==6) return new Reference("Id");
+            if (kind==Package3 && slot==6) return new Reference("Status");
+            throw new Exception("Unexpected child");
+        }
+        public bool Flag(int slot) {
+            if (kind=="Iterator" && slot==7) return Count>0;
+            if (kind=="Iterator" && slot==8) return ++Index<Count;
+            if (kind=="Item" && slot==8) return false;
+            if (kind==Package2 && (slot==10 || slot==11)) return false;
+            if (kind==Package4 && slot==7) return false;
+            if (kind=="Status" && slot==6) return true;
+            throw new Exception("Unexpected flag");
+        }
+        public string Architecture() => "X64";
+        public VersionParts Version() => new VersionParts{Major=1,Minor=0,Build=2,Revision=0};
+        public string Text(int slot,int max) {
+            if (kind!="Id") throw new Exception("Unexpected text");
+            if (Count==3 && Index==1) throw new InvalidOperationException();
+            switch(slot) {
+                case 6: return "Synthetic"+Index;
+                case 11: return "SyntheticPublisher";
+                case 12: return "Synthetic"+Index+"_1.0.2.0_x64__SyntheticPublisher";
+                case 13: return "Synthetic"+Index+"_SyntheticPublisher";
+                default: throw new Exception("Unapproved identity field");
+            }
+        }
+    }
+'@
+    $source+=Get-MsixSection '    private static object Project(Reference item)' 'public sealed class WinPCInfoLocalAdministratorsSnapshot'
+    if ($source.Contains('DllImport') -or $source.Contains('RoActivateInstance')) { throw 'Unexpected native source.' }
+    Add-Type -TypeDefinition $source
+    $emitter=(Get-MsixSection 'function Write-Frame {' 'function New-EmptyFirmwareResult {').Replace(
+        '[WinPCInfoMachineMsix]::Open()', '[ControlledMachinePackages]::Open()')
+    if ($emitter.Contains('WinPCInfoMachineMsix')) { throw 'Actual package calls are forbidden.' }
+    . ([scriptblock]::Create($emitter))
+    $settings=@{machineMsixScenario='Live'; validationFixture=$false; maximumBytes=16384; nonce='a'*64; planDigest='b'*64}
+    $token=[Threading.CancellationToken]::None
+    foreach ($count in 0,3,166,1366,-1,-2) {
+        [ControlledMachinePackages]::Count=$count
+        $before=[ControlledMachinePackages]::Closed
+        $stream=[IO.MemoryStream]::new()
+        try {
+            Write-MachineMsixFrames $stream $settings $token
+            Assert-Equal ($before+1) ([ControlledMachinePackages]::Closed) 'all paths release the WinRT iterator'
+            $stream.Position=0
+            $package=Read-PrivilegedMachineMsix $stream $settings.nonce $settings.planDigest $token
+            $expected=switch ($count) {
+                -1 {'Denied'} -2 {'Failed'} 3 {'Partial'} 1366 {'Partial'} default {'Complete'}
+            }
+            Assert-Equal $expected $package.state 'real projection preserves the source disposition'
+            Assert-Equal ([Math]::Max(0,[Math]::Min(1365,$count)-[int]($count -eq 3))) $package.adapterRows.Count 'only verified packages survive'
+            Assert-Equal $stream.Length $stream.Position 'exact machine projection consumed'
+            if ($count -eq 166) {
+                Assert-Equal $true ($stream.Length -gt 16384) 'realistic package list uses multiple small frames'
+                $stream.Position=0; $rejected=$false
+                try { $null=Read-PrivilegedMachineMsix $stream ('c'*64) $settings.planDigest $token }
+                catch { $rejected=$true }
+                Assert-Equal $true $rejected 'unrelated package session rejected'
+                $bytes=$stream.ToArray()
+                $firstLength=[BitConverter]::ToInt32($bytes,0)
+                $offset=8+$firstLength
+                $indexOffset=[Text.Encoding]::UTF8.GetString($bytes,$offset,256).IndexOf('"index":0')
+                if ($indexOffset -lt 0) {throw 'Missing first index.'}
+                $bytes[$offset+$indexOffset+8]=49
+                $corrupt=[IO.MemoryStream]::new($bytes)
+                try {
+                    $rejected=$false
+                    try { $null=Read-PrivilegedMachineMsix $corrupt $settings.nonce $settings.planDigest $token }
+                    catch { $rejected=$true }
+                    Assert-Equal $true $rejected 'reordered package frame rejected'
+                } finally { $corrupt.Dispose() }
+            }
+        } finally { $stream.Dispose() }
+    }
+    'PASS: closed package projection and multi-frame transfer preserve independent all-users coverage.'
+}
+
 
 $convertToJsonCommand = $ExecutionContext.InvokeCommand.GetCommand(
     'ConvertTo-Json', [System.Management.Automation.CommandTypes]::Cmdlet
@@ -23,6 +144,7 @@ $preparationPlan = [pscustomobject][ordered]@{
             [pscustomobject][ordered]@{ operationId = 'observe-firmware-tpm'; context = 'Administrator'; parameters = [pscustomobject]@{} }
             [pscustomobject][ordered]@{ operationId = 'observe-local-administrators'; context = 'Administrator'; parameters = [pscustomobject]@{} }
             [pscustomobject][ordered]@{ operationId = 'observe-effective-policy'; context = 'Administrator'; parameters = [pscustomobject]@{} }
+            [pscustomobject][ordered]@{ operationId = 'observe-msix-all-users'; context = 'Administrator'; parameters = [pscustomobject]@{} }
         )
     }
 }
@@ -40,7 +162,7 @@ Assert-Equal 'PRIVILEGE.COMPLETED' $accepted.reasonCode `
     'accepted elevation returns a stable sanitized reason'
 Assert-Equal 1 $accepted.elevation.uacInteractionCount `
     'a normal launch makes exactly one front-loaded elevation request'
-Assert-Equal 3 @($accepted.operations).Count `
+Assert-Equal 4 @($accepted.operations).Count `
     'every Privileged Collection Plan operation executes inside one contiguous phase'
 Assert-Equal 1 @($accepted.operations.phaseId | Sort-Object -Unique).Count `
     'all Administrator operations share one Privileged Collection Phase identity'
@@ -88,7 +210,8 @@ if (($accepted | ConvertTo-Json -Compress -Depth 20) -match
 
 $alreadyElevated = Invoke-PrivilegedCollectionPlan -PreparationPlan $preparationPlan `
     -PlanDigest $planDigest -AssessmentUserContext $assessmentUserContext `
-    -LocalPackageProtector $localPackageProtector -ValidationScenario 'AlreadyElevated'
+    -LocalPackageProtector $localPackageProtector -ValidationScenario 'AlreadyElevated' -MachineMsixScenario Empty
+Assert-Equal 'Complete' $alreadyElevated.PrivateMachineMsixCollectorResult.state 'an admitted empty package response crosses its own frame'
 Assert-Equal 'Completed' $alreadyElevated.state `
     'an already-elevated eligible launch executes the same fixed plan'
 Assert-Equal 0 $alreadyElevated.elevation.uacInteractionCount `
@@ -98,7 +221,8 @@ Assert-Equal $true $alreadyElevated.elevation.alreadyElevated `
 
 $alternateAdministrator = Invoke-PrivilegedCollectionPlan -PreparationPlan $preparationPlan `
     -PlanDigest $planDigest -AssessmentUserContext $assessmentUserContext `
-    -LocalPackageProtector $localPackageProtector -ValidationScenario 'AlternateAdministrator'
+    -LocalPackageProtector $localPackageProtector -ValidationScenario 'AlternateAdministrator' -MachineMsixScenario Denied
+Assert-Equal 'Denied' $alternateAdministrator.PrivateMachineMsixCollectorResult.state 'source denial preserves other authorized operations'
 Assert-Equal 'Completed' $alternateAdministrator.state `
     'a selected alternate administrator may host the fixed synthetic worker'
 Assert-Equal 'AlternateAdministrator' `
@@ -111,7 +235,8 @@ Assert-Equal $localPackageProtector $alternateAdministrator.identity.localPackag
 
 $denied = Invoke-PrivilegedCollectionPlan -PreparationPlan $preparationPlan `
     -PlanDigest $planDigest -AssessmentUserContext $assessmentUserContext `
-    -LocalPackageProtector $localPackageProtector -ValidationScenario 'ElevationDenied'
+    -LocalPackageProtector $localPackageProtector -ValidationScenario 'ElevationDenied' -MachineMsixScenario Empty
+Assert-Equal $false ([bool]$denied.PSObject.Properties['PrivateMachineMsixCollectorResult']) 'declined UAC cannot create package evidence'
 Assert-Equal 'Unavailable' $denied.state `
     'declined UAC leaves privileged collection explicitly unavailable'
 Assert-Equal 'PRIVILEGE.ELEVATION_DENIED' $denied.reasonCode `

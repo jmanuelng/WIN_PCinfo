@@ -120,6 +120,54 @@ Write-Output 'PASS: actual Windows proxy context parsing fails closed for malfor
             Assert-Equal $count @($results|Where-Object httpState -eq 'NotAttempted').Count "$case skips HTTP without recording a failed send"
         }
     }
+    # No network: substitute only the native Windows resolution call. The consent,
+    # frozen registry snapshot, route validation and all phase gates remain real.
+    function Invoke-WindowsProxyDiscovery {
+        param($EndpointUri,$DeadlineMilliseconds,$CancellationToken)
+        $script:lookups++
+        if($EndpointUri.AbsoluteUri -cnotin $policy.endpoints.uri -or $DeadlineMilliseconds -le 0){throw 'Unexpected target'}
+        switch($script:resolution){
+            'Direct' {return 'DIRECT'}
+            'Proxy' {return 'http://192.0.2.80:8080/'}
+            'Drift' {$script:contextCase='Direct';return 'DIRECT'}
+            'Timeout' {return 'TIMEOUT'}
+            'Error' {throw 'Controlled provider failure'}
+            'Credentials' {return 'http://secret@example.invalid:81/'}
+            'Multiple' {return 'http://192.0.2.80:80;DIRECT'}
+            'Invalid' {return 'http=example.invalid'}
+            default {return 'FAILED'}
+        }
+    }
+    foreach($kind in 'Direct','Proxy','Timeout','Error','Credentials','Multiple','Invalid','Drift','Disabled','ScriptOnly'){
+        $script:lookups=0;$script:resolution=$kind
+        $script:contextCase=if($kind -eq 'ScriptOnly'){'ScriptFlag'}else{'Wpad'}
+        $sent=[Collections.Generic.List[string]]::new()
+        $snapshot=Get-ControlledExecutionContext -Policy $policy
+        if($kind -ne 'Disabled'){$snapshot|Add-Member NoteProperty windowsDiscovery $true}
+        $digest=Get-MicrosoftConnectivityContextDigest $snapshot
+        Assert-Equal 0 $script:lookups 'preparation never resolves a proxy'
+        $run=Invoke-MicrosoftConnectivityCollection -Policy $policy -Live -NetworkBehavior MicrosoftConnectivityEnabled `
+            -ConnectivityContext $snapshot -ContextDigest $digest
+        $expected=if($kind -in 'Disabled','ScriptOnly'){0}elseif($kind -eq 'Drift'){1}else{$count}
+        Assert-Equal $expected $script:lookups "approved discovery only, once per endpoint: $kind"
+        if($kind -in 'Direct','Proxy'){
+            $mode=if($kind -eq 'Proxy'){'WindowsProxy'}else{'Direct'}
+            Assert-Equal $count @($sent|Where-Object {$_ -ceq $mode}).Count "only the approved route is used: $kind"
+        }else{
+            Assert-Equal 0 $sent.Count "no fallback on $kind"
+            if($kind -notin 'Disabled','ScriptOnly','Drift'){
+                $reason=($run.payload.scopeStates|Where-Object scopeId -eq 'scope:connectivity.proxy').reasonCode
+                $expected=if($kind -eq 'Timeout'){'DISCOVERY_TIMEOUT'}elseif($kind -eq 'Error'){'DISCOVERY_FAILED'}else{'ROUTE_UNSUPPORTED'}
+                Assert-Equal "CONNECTIVITY.PROXY_$expected" $reason "closed outcome for $kind"
+            }
+        }
+        Assert-Equal $false (($run.payload|ConvertTo-Json -Depth 8) -match '192\.0\.2\.80|example\.invalid|secret|provider failure') 'private routing details absent'
+    }
+    $script:lookups=0
+    $local=Invoke-MicrosoftConnectivityCollection -Policy $policy -Live -NetworkBehavior LocalOnly -ConnectivityContext $snapshot -ContextDigest $digest
+    Assert-Equal 0 $script:lookups 'Local Only suppresses discovery even when handed an enabled snapshot'
+    Assert-Equal 0 $local.payload.outboundRequestCount 'Local Only sends nothing'
+    'PASS: opted-in Windows discovery, direct/proxy routes, failures, drift, disabled and Local Only.'
 }
 'PASS: confirmed TLS evidence survives a skipped HTTP phase with no fallback send.'
 
@@ -141,3 +189,49 @@ foreach($value in '192.0.2.80:8080; ', 'http=192.0.2.81:8080; https=192.0.2.80:8
     Assert-Equal 'http://192.0.2.80:8080/' $route.proxy.Address.AbsoluteUri 'only the selected proxy reaches the snapshot'
 }
 'PASS: static entries are checked before bypass selection and duplicate or malformed routes stay unresolved.'
+
+# Use actual WinHTTP session, status callback registration and resolver lifetime.
+# Never submit a URL. Override the request and result calls with a controlled
+# native-style completion to test the marshalled structure and handle cleanup.
+& {
+    $source=${function:Initialize-WindowsProxyDiscovery}.ToString()
+    $start=$source.IndexOf('using System;')
+    $stop=$source.IndexOf("'@",$start)
+    if($start -lt 0 -or $stop -le $start){throw 'WinHTTP source changed'}
+    $source=$source.Substring($start,$stop-$start).Replace('WinPCInfoWindowsProxy','ControlledWindowsProxy')
+    $start=$source.LastIndexOf('[DefaultDllImportSearchPaths',$source.IndexOf('static extern uint WinHttpGetProxyForUrlEx'))
+    $stop=$source.LastIndexOf('[DefaultDllImportSearchPaths',$source.IndexOf('static extern bool WinHttpCloseHandle'))
+    if($start -lt 0 -or $stop -le $start){throw 'Expected WinHTTP boundaries'}
+    $mock=@'
+    public static int Mode;
+    public static int Freed;
+    static uint WinHttpGetProxyForUrlEx(IntPtr resolver,string url,ref Options options,IntPtr context) {
+        if (resolver==IntPtr.Zero || options.Flags!=1 || options.Detect!=3 || options.ConfigUrl!=IntPtr.Zero ||
+            options.AutoLogon!=0 || url!="https://example.invalid/") throw new Exception("Unexpected discovery contract");
+        if(Mode!=2) Notify(resolver,context,Mode==3 ? RequestError : Complete,IntPtr.Zero,0);
+        return Pending;
+    }
+    static uint WinHttpGetProxyResult(IntPtr resolver,out Result result) {
+        var entry = new Entry {IsProxy=Mode==0 ? 0 : 1, Scheme=Mode==4 ? 99 : 1, Port=8080, Host=Marshal.StringToHGlobalUni("192.0.2.80")};
+        result=new Result { Count=1, Entries=Marshal.AllocHGlobal(Marshal.SizeOf<Entry>()) };
+        Marshal.StructureToPtr(entry,result.Entries,false);
+        return 0;
+    }
+    static void WinHttpFreeProxyResult(ref Result result) {
+        Marshal.FreeHGlobal(Marshal.PtrToStructure<Entry>(result.Entries).Host);
+        Marshal.FreeHGlobal(result.Entries); Freed++;
+    }
+'@
+    $source=$source.Substring(0,$start)+$mock+"`n"+$source.Substring($stop)
+    if($source.Contains('extern uint WinHttpGetProxyForUrlEx')){throw 'Cannot run live discovery.'}
+    Add-Type -TypeDefinition $source
+    $expected=@('DIRECT','http://192.0.2.80:8080/','TIMEOUT','FAILED','UNSUPPORTED')
+    foreach($index in 0..4){
+        [ControlledWindowsProxy]::Mode=$index
+        $actual=[ControlledWindowsProxy]::Resolve('https://example.invalid/',100,[Threading.CancellationToken]::None)
+        Assert-Equal $expected[$index] $actual 'Windows resolver lifetime with controlled callback'
+    }
+    Assert-Equal 3 ([ControlledWindowsProxy]::Freed) 'every completed result freed'
+    Assert-Equal 'FAILED' ([ControlledWindowsProxy]::Resolve('https://example.invalid/',100,[Threading.CancellationToken]::new($true))) 'cancelled before setup'
+    'PASS: Windows session, callback registration, controlled result handling and cancellation.'
+}

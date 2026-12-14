@@ -23,7 +23,7 @@ $plan=[pscustomobject]@{
     recordType='win-pcinfo.preparation-plan'; contractVersion='1.0.0'; release='2.0.0-preview.1'
     privilege=[pscustomobject]@{
     maximumUacInteractions=1; privilegedOperationsFrozen=$true
-    privilegedOperations=@('observe-firmware-tpm','observe-local-administrators','observe-effective-policy' | ForEach-Object {
+    privilegedOperations=@('observe-firmware-tpm','observe-local-administrators','observe-effective-policy','observe-msix-all-users' | ForEach-Object {
         [pscustomobject]@{ operationId=$_; context='Administrator'; parameters=[pscustomobject]@{} }
     })
 } }
@@ -58,7 +58,7 @@ foreach($name in @($cases.Keys)+@('postStartLoss','wrongFinalPhase','success')) 
     Assert-QualificationOwnedCleanupResult -Result $result
     Assert-Equal $(if($name -eq 'success'){'Completed'}else{'IntegrityFailed'}) $result.state "$name retains protocol truth"
     Assert-Equal ($name -in @('postStartLoss','wrongFinalPhase','success')) $result.executionStarted "$name cannot invent or discard an authenticated execution transition"
-    Assert-Equal $(if($name -eq 'success'){3}else{0}) @($result.operations).Count "$name cannot manufacture admitted operation envelopes"
+    Assert-Equal $(if($name -eq 'success'){4}else{0}) @($result.operations).Count "$name cannot manufacture admitted operation envelopes"
     Assert-Equal $true $result.cleanup.verified "$name verifies absence of the actual owned worker tree and channel"
     if($name -in @('earlyLoss','postStartLoss')) {
         Assert-Equal 'PRIVILEGE.WORKER_LOST' $result.reasonCode 'actual channel loss is identified without scenario-specific reason substitution'

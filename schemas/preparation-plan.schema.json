@@ -1198,8 +1198,8 @@
     },
     "operations": {
       "type": "array",
-      "minItems": 29,
-      "maxItems": 29,
+      "minItems": 30,
+      "maxItems": 30,
       "items": {
         "$ref": "#/definitions/operation"
       }
@@ -3737,7 +3737,7 @@
         },
         "plannedRequests": {
           "type": "array",
-          "maxItems": 2,
+          "maxItems": 3,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -3749,7 +3749,8 @@
               "protocol": {
                 "enum": [
                   "DNS",
-                  "TCP-TLS-HTTP"
+                  "TCP-TLS-HTTP",
+                  "Windows-WPAD"
                 ]
               },
               "purpose": {
@@ -3766,7 +3767,7 @@
              "required": ["resolver", "proxy", "snapshotDigest", "changeBehavior"],
              "properties": {
                "resolver": {"const": "ActiveWindowsResolver"},
-               "proxy": {"const": "FrozenCurrentUserStaticProxyOrDirect"},
+               "proxy": {"enum": ["FrozenCurrentUserStaticProxyOrDirect","FrozenCurrentUserWithWindowsDiscovery"]},
                "snapshotDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
                "changeBehavior": {"const": "StopNewRequests"}
              }}

@@ -120,7 +120,7 @@ Assert-Equal 0 @($mismatchResult.entries).Count `
 $helpers=$source.IndexOf('function New-Scope(')
 $helperEnd=$source.IndexOf('function Add-Entry(')
 $begin=$source.IndexOf('    Add-PackageRows ($manager.FindPackages())')
-$end=$source.IndexOf('if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 8 }')
+$end=$source.LastIndexOf('}', $source.IndexOf('if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 8 }'))
 if ($helpers -lt 0 -or $helperEnd -le $helpers -or $begin -lt 0 -or $end -le $begin) {
     throw 'The package exception boundary changed.'
 }
@@ -155,6 +155,93 @@ foreach ($bad in @($null,[pscustomobject]@{})) {
     Assert-Equal 1 $final.entries.Count 'unidentifiable raw rows leave valid registrations intact'
     Assert-Equal 0 @($final.scopeStates|Where-Object state -eq Complete).Count 'unknown raw scope cannot establish absence'
 }
+
+# Substitute only PackageManager construction and the child environment flag.
+# When the elevated query succeeded, the standard worker must not issue it again.
+& {
+    $start=$source.IndexOf("if (`$env:WINPCINFO_SOFTWARE_MACHINE_COLLECTED")
+    $stop=$source.IndexOf('if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 8 }')
+    if($start -lt 0 -or $stop -le $start){throw 'Missing machine-query guard.'}
+    $guard=$source.Substring($start,$stop-$start).Replace('$env:WINPCINFO_SOFTWARE_MACHINE_COLLECTED', "'1'")
+    $guard=$guard.Replace('[Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()',"(throw 'Unexpected standard query')")
+    if($guard.Contains('[Windows.Management.Deployment.')){throw 'Uncontrolled package source.'}
+    $sample=New-RawAdapterPayloadForTest $user
+    $scopes=$sample.scopeStates
+    & ([scriptblock]::Create($source.Substring($helpers,$helperEnd-$helpers)+"`n"+$guard))
+    Assert-Equal 'NotAttempted' ($scopes|Where-Object scopeId -eq $scope).state 'successful admin query suppresses redundant user-token read'
+}
+
+# Reproduce the post-UAC split. The standard-user result already carries the
+# genuine denial and the independent user registration. The approved worker
+# supplies only the machine scope for this same package in a different context.
+$sample=New-RawAdapterPayloadForTest $user
+$scopes=$sample.scopeStates
+$manager.Case='Denied'
+& $allUsers
+$base=Invoke-SoftwareInventoryCollection -Policy $policy -ValidationScenario Empty
+$base.payload=ConvertTo-SoftwareInventoryAttemptPayload (ConvertFrom-SoftwareInventoryAdapterPayload $sample $policy) $policy
+$base.envelope.executionContext='StandardUser'
+$base.payload.observedExecutionContext='StandardUser'
+$base.validationFixture=$false
+$base.state='CompletedWithGaps'
+$base.reasonCode='SOFTWARE.COLLECTION_GAPS'
+$machineRow=$user.PSObject.Copy()
+$machineRow.scopeId='scope:software.msix.machine'
+$machineRow.queryContext='MachineAllUsers'
+$supplement=[pscustomobject]@{state='Complete';reasonCode='';adapterRows=@($machineRow)}
+$times=@{StartedAt='2026-08-10T10:01:01.0000000+00:00';CompletedAt='2026-08-10T10:01:02.0000000+00:00'}
+$merged=Merge-SoftwareInventoryMachineResult $base $supplement $policy @times
+Assert-Equal 'Completed' $merged.state 'a verified machine result replaces only the independent all-users gap'
+Assert-Equal 8 @($merged.payload.scopeStates|Where-Object state -eq Complete).Count 'all verified scopes remain complete'
+Assert-Equal 2 $merged.payload.entries.Count 'the same full name across different query contexts is distinct'
+Assert-Equal 'AssessmentUser|MachineAllUsers' ($merged.payload.entries.registrationContext -join '|') 'preserve the verified initiating user'
+Assert-Equal 'Denied' ($base.payload.scopeStates|Where-Object scopeId -eq $scope).state 'the standard read remains an independent input'
+Assert-Equal $true (Test-SoftwareInventoryMachinePayload ($supplement|ConvertTo-Json -Depth 5|ConvertFrom-Json)) 'accept the JSON worker shape'
+
+foreach($bad in @(
+    @{state='Complete';reasonCode='';adapterRows=@($user)},
+    @{state='Complete';reasonCode='';adapterRows=@($machineRow,$machineRow)},
+    @{state='Complete';reasonCode='';adapterRows=$machineRow},
+    @{state='Complete';reasonCode='';adapterRows=@($machineRow);extra='invalid'},
+    @{state='Denied';reasonCode='SOFTWARE.ALL_USERS_ACCESS_DENIED';adapterRows=@($machineRow)},
+    @{state='Partial';reasonCode='UNAPPROVED';adapterRows=@()},
+    @{state='Complete';reasonCode='';adapterRows=(@($machineRow)*1366)}
+)){
+    Assert-Equal $false (Test-SoftwareInventoryMachinePayload ([pscustomobject]$bad)) 'reject mixed identities, malformed or incompatible privileged rows'
+}
+foreach($property in 'displayName','versionMajor','architecture','isBundle'){
+    $invalid=$machineRow.PSObject.Copy()
+    $invalid.$property=@('invalid')
+    Assert-Equal $false (Test-SoftwareInventoryMachinePayload ([pscustomobject]@{state='Complete';reasonCode='';adapterRows=@($invalid)})) 'never coerce compound fields into primitives'
+}
+
+$empty=[pscustomobject]@{state='Complete';reasonCode='';adapterRows=@()}
+$partial=[pscustomobject]@{state='Partial';reasonCode='SOFTWARE.PACKAGE_ENTRY_MALFORMED';adapterRows=@($machineRow)}
+$failed=[pscustomobject]@{state='Failed';reasonCode='SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED';adapterRows=@()}
+foreach($result in $empty,$partial,$failed){
+    $projected=Merge-SoftwareInventoryMachineResult $base $result $policy @times
+    $record=[pscustomobject]@{
+        run=[pscustomobject]@{runId='demo';evidenceProfileId='profile:device-firmware-identity-administrator-policy-resource-and-network-readiness';outcome=''}
+        findings=@();subjects=@();observations=@();provenance=@();coverage=@();diagnostics=@();collectorResults=@()
+    }
+    $record=Add-SoftwareInventoryEvidenceRecord $record $projected $policy
+    $userOrigins=@($record.provenance|Where-Object { $_.subjectId -eq 'subject:software:0' -and $_.executionContext -eq 'StandardUser' })
+    Assert-Equal 9 $userOrigins.Count 'all original user fields keep their actual context'
+    if($result.state -eq 'Failed'){
+        Assert-Equal 'Denied' ($record.coverage|Where-Object scopeId -eq $scope).state 'a failed query cannot create an empty registration'
+        Assert-Equal 1 $record.collectorResults.Count 'no fabricated administrator envelope'
+        continue
+    }
+    $admin=$record.collectorResults|Where-Object operationId -eq 'observe-msix-all-users'
+    Assert-Equal 'Administrator' $admin.executionContext 'admin operation owns only machine registration evidence'
+    Assert-Equal $scope ($admin.intendedScopeIds -join '|') 'one administrative scope'
+    Assert-Equal 9 @($record.provenance|Where-Object { $_.executionContext -eq 'Administrator' -and $_.collectedAt -eq $times.CompletedAt }).Count 'all machine fields have accurate provenance'
+    Assert-Equal $result.state ($record.coverage|Where-Object scopeId -eq $scope).state 'preserve complete or partial state'
+    Assert-Equal $(if ($result.state -eq 'Complete'){9}else{0}) @($record.observations|Where-Object { $_.observationId -in $admin.observationIds -and $_.valueState -eq 'ObservedAbsent' }).Count 'only a successful empty all-users query may establish absence'
+}
+$unverified=Invoke-SoftwareInventoryCollection -Policy $policy -ValidationScenario AlternateAdministrator
+$isolated=Merge-SoftwareInventoryMachineResult $unverified $supplement $policy @times
+Assert-Equal 0 $isolated.payload.entries.Count 'machine data never certifies a mismatched initiating session'
 
 $gap = Invoke-SoftwareInventoryCollection -Policy $policy -Live `
     -AssessmentUserSid 'S-1-5-21-1-2-3-1001' `

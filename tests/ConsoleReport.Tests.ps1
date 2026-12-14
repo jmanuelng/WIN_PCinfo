@@ -54,6 +54,8 @@ $inputs = @{
 }
 
 
+$preview = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -LegacyCoverageText @inputs
+Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $preview) 'six-target preview before the coverage wording correction remains readable'
 $prior = @{}
 foreach ($key in $inputs.Keys) {
     $prior[$key] = $inputs[$key] | ConvertTo-Json -Depth 60 | ConvertFrom-Json -Depth 60 -DateKind String
@@ -65,7 +67,19 @@ $prior.NetworkTopologyPolicy.collector.deadlineMilliseconds = 30000
 $prior.SoftwareInventoryPolicy.collector.deadlineMilliseconds = 10000
 foreach ($entry in $prior.SoftwareInventoryPolicy.rules) { $entry.deadlineMilliseconds = 100 }
 $prior.CertificateTrustPolicy.collector.deadlineMilliseconds = 30000
-$original = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en @prior
+# The pre-inactivity release shipped with the original three-target catalog.
+$oldCatalog = $prior.MicrosoftConnectivityPolicy
+$oldCatalog.catalogVersion = '2026-08-14'
+$oldCatalog.collector.deadlineMilliseconds = 45000
+$oldCatalog.collector.maximumEndpoints = 3
+foreach ($op in $oldCatalog.operations) {
+    if ($op.maximumEndpoints -eq 6) { $op.maximumEndpoints = 3 }
+}
+$oldCatalog.endpoints = @($oldCatalog.endpoints[0..2])
+foreach ($target in $oldCatalog.endpoints) {
+    foreach ($key in 'serviceGroup','purpose','purposeEs') { $target.PSObject.Properties.Remove($key) }
+}
+$original = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -LegacyCoverageText @prior
 Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $original) 'pre-inactivity release remains readable'
 $changed = [Text.Encoding]::UTF8.GetBytes([Text.Encoding]::UTF8.GetString($original).Replace('</body>', 'changed</body>'))
 Assert-Equal $false (Test-ConsoleReportBinding $baseRecord $changed) 'historical report still requires the complete original projection'
@@ -89,7 +103,7 @@ foreach ($mode in 'LocalOnly','MicrosoftConnectivityEnabled') {
         $projection.observations = @([pscustomobject]@{fieldId='field:connectivity.endpoint-id'})
         Assert-Equal 'Unknown' (Get-AssessmentReportNetworkMode -Record $projection) 'contradictory evidence cannot establish approval'
     } else {
-        Assert-Equal 3 $projection.observations.Count 'the enabled fixture retains the three approved service targets'
+        Assert-Equal 6 $projection.observations.Count 'the enabled fixture retains the six approved service targets'
     }
 }
 
@@ -100,6 +114,7 @@ foreach ($lang in 'en','es') {
     $report = New-DeviceReadinessReportBytes -Record $variant -ConsoleReportLanguage $lang @inputs
     $text = [Text.Encoding]::UTF8.GetString($report)
     $contract = Test-AssessmentReportContract -ReportBytes $report -Record $variant -ExpectUnicode $true
+    Assert-Equal $true $text.Contains('renderer assessment-report/1.1.2') 'new coverage wording has a distinct rendering identity'
     Assert-Equal $true $contract.verified 'reviewed code and text-only observation accepted'
     Assert-Equal $true $text.Contains([Net.WebUtility]::HtmlEncode($attack)) 'hostile markup stays text'
     Assert-Equal $false $text.Contains($attack) 'no raw HTML from observed fields'
@@ -198,6 +213,20 @@ Assert-Equal $false $missing.Contains('Software registrations · 0') 'no zero co
 Assert-Equal $true $missing.Contains('standard Windows session') 'explain the missing user context'
 Assert-Equal $true $missing.Contains('Certificate inventory unavailable') 'missing certificates are unknown'
 Assert-Equal $false $panel.Contains('Application inventory unavailable') 'partial inventories keep their registrations'
+$gapRecord = $baseRecord | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40 -DateKind String
+$gapRecord.coverage += @(
+    [pscustomobject]@{scopeId='scope:software.msix.machine';state='Denied';reasonCode='SOFTWARE.ALL_USERS_ACCESS_DENIED'}
+    [pscustomobject]@{scopeId='scope:policy.winrm.listener';state='Unavailable';reasonCode='POLICY.WINRM_LISTENER_CONFIG_UNAVAILABLE'}
+    [pscustomobject]@{scopeId='scope:connectivity.proxy';state='Partial';reasonCode='CONNECTIVITY.PROXY_DISCOVERY_FAILED'}
+    [pscustomobject]@{scopeId='scope:certificate.service-connectivity';state='NotApplicable';reasonCode='CERTIFICATE.SERVICE_TARGET_ABSENT'}
+)
+$gapHtml = New-ConsoleReportHtml -Record $gapRecord -TechnicalHtml '<body></body>' -Language en
+Assert-Equal $true $gapHtml.Contains('Windows denied access to MSIX registrations for all users') 'MSIX denial remains specific'
+Assert-Equal $true $gapHtml.Contains('The listener configuration could not be read') 'no listener absence invented'
+Assert-Equal $true $gapHtml.Contains('Windows could not determine the proxy route automatically') 'automatic route failure explained'
+Assert-Equal $false $gapHtml.Contains('See Connectivity for the direct TLS chain') 'unknown mode cannot imply service probes'
+$gapEs = New-ConsoleReportHtml -Record $gapRecord -TechnicalHtml '<body></body>' -Language es
+Assert-Equal $true ([Net.WebUtility]::HtmlDecode($gapEs)).Contains('Windows no pudo determinar la ruta del proxy') 'Spanish route failure explained'
 $summaryRecord = [pscustomobject]@{
     coverage = @(
         [pscustomobject]@{scopeId='scope:identity.assessment-user-context';state='Unavailable';reasonCode='COLLECTION.IDENTITY_PROCESS_CONTEXT_PROHIBITED'}

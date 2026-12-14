@@ -177,7 +177,11 @@ function Test-ConsoleReportBinding {
         $Language = $Matches[1]
         if (-not (Test-ConsoleReportInteraction -Html $text)) { return $false }
         $convert = $ExecutionContext.InvokeCommand.GetCommand('ConvertFrom-Json',[Management.Automation.CommandTypes]::Cmdlet)
+        # This marker only selects the historical renderer. Admission still
+        # requires a byte-for-byte match of the entire report and record.
+        $legacy = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.1, English.')
         $inputs = @{
+            LegacyCoverageText = $legacy
             FirmwarePolicy = Get-FirmwareReadinessPolicy -ConvertFromJsonCommand $convert
             IdentityEnrollmentPolicy = Get-IdentityEnrollmentPolicy -ConvertFromJsonCommand $convert
             AdministratorExposurePolicy = Get-AdministratorExposurePolicy -ConvertFromJsonCommand $convert
@@ -191,6 +195,8 @@ function Test-ConsoleReportBinding {
         $expected = New-DeviceReadinessReportBytes -Record $Record -ConsoleReportLanguage $Language @inputs
         try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
         finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
+
+        if (!$legacy) { return $false }
 
         # Reconstruct the frozen, three-target preview for verification only.
         # It can never supply destinations for the preparation or live probe.
@@ -370,7 +376,7 @@ article summary .badge{margin-right:.5rem}
 '@
 }
 function New-ConsoleReportHtml {
-    param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')][string]$Language,$ServicePolicy)
+    param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')][string]$Language,$ServicePolicy,[switch]$LegacyCoverageText)
 
     function Label([string]$English,[string]$Spanish) {
         if ($Language -eq 'es') { $Spanish } else { $English }
@@ -633,7 +639,7 @@ function New-ConsoleReportHtml {
             $panel.gaps++
         }
         $reason = if ($scope.PSObject.Properties['reasonCode']) { Enc $scope.reasonCode } else { '—' }
-        # Keep previous reports byte-stable. Only new collection reasons add text.
+        # The preceding renderer exposed some reasons only as diagnostic codes.
         $detail = switch -Exact ($reason) {
             'CONNECTIVITY.PROXY_AUTODETECT' { Label 'Automatic proxy discovery is enabled. HTTP was skipped.' 'La detección automática del proxy está activada. Se omitió HTTP.' }
             'CONNECTIVITY.PROXY_SCRIPT' { Label 'Windows has a proxy script configured. HTTP was skipped.' 'Windows tiene configurado un script de proxy. Se omitió HTTP.' }
@@ -650,6 +656,28 @@ function New-ConsoleReportHtml {
             'POLICY.WINRM_LISTENER_LIST_EMPTY' { Label 'The local listener list was empty. Runtime state is unknown.' 'La lista de escucha local estaba vacía. Se desconoce el estado en ejecución.' }
             { $_ -cmatch '^POLICY\.SMARTSCREEN_(SHELL|APP_INSTALL)_(KEY|VALUE)_ABSENT$' } {
                 Label 'No explicit policy was found. SmartScreen may still be active.' 'No se encontró una directiva explícita. SmartScreen podría seguir activo.'
+            }
+        }
+        if (!$LegacyCoverageText -and !$detail) {
+            $detail = switch -Exact ($reason) {
+                'CONNECTIVITY.PROXY_DISCOVERY_FAILED' { Label 'Windows could not determine the proxy route automatically. HTTP was skipped.' 'Windows no pudo determinar la ruta del proxy de forma automática. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_DISCOVERY_TIMEOUT' { Label 'Automatic proxy discovery timed out. HTTP was skipped.' 'Se agotó el tiempo de detección automática del proxy. Se omitió HTTP.' }
+                'CONNECTIVITY.PROXY_ROUTE_UNSUPPORTED' { Label 'The route returned by Windows could not be used safely. HTTP was skipped.' 'La ruta que devolvió Windows no se pudo usar de forma segura. Se omitió HTTP.' }
+                'POLICY.WINRM_LISTENER_CONFIG_UNAVAILABLE' { Label 'The listener configuration could not be read. Whether WinRM accepts connections remains unknown.' 'No se pudo leer la configuración de escucha. Se desconoce si WinRM acepta conexiones.' }
+                'POLICY.WDAC_DEPLOYMENT_CHANNEL_UNKNOWN' { Label 'Windows did not identify how the application control policies were deployed.' 'Windows no indicó cómo se implementaron las directivas de control de aplicaciones.' }
+                'NETWORK.ADAPTER_INDEX_UNAVAILABLE' { Label 'A missing interface index limits which network settings can be linked to an adapter.' 'Falta un índice de interfaz. Esto limita la asociación de la configuración de red con un adaptador.' }
+                'NETWORK.SECURITY_COMPONENT_OFFLINE_SOURCE_UNAVAILABLE' { Label 'This check has no offline source for network security components. Their presence remains unknown.' 'Esta comprobación no tiene una fuente local para los componentes de seguridad de red. Se desconoce si están presentes.' }
+                'SOFTWARE.ALL_USERS_ACCESS_DENIED' { Label 'Windows denied access to MSIX registrations for all users. The assessed user has a separate check.' 'Windows denegó el acceso a los registros MSIX de todos los usuarios. El usuario evaluado tiene una comprobación independiente.' }
+                { $key -eq 'certificate.service-connectivity' -and $_ -in 'CERTIFICATE.SERVICE_TARGET_ABSENT','CERTIFICATE.PURPOSE_NOT_SELECTED' } {
+                    if ($mode -eq 'MicrosoftConnectivityEnabled') {
+                        Label 'No local certificate is attributed to a service. See Connectivity for the direct TLS chain result per destination.' 'No se atribuye ningún certificado local a un servicio. Consulta en Conectividad el resultado de la cadena TLS directa de cada destino.'
+                    } elseif ($mode -eq 'LocalOnly') {
+                        Label 'Local Only excludes service requests.' 'Solo local excluye las solicitudes a servicios.'
+                    } else {
+                        Label 'No local certificate is attributed to a service.' 'No se atribuye ningún certificado local a un servicio.'
+                    }
+                }
+                'CERTIFICATE.PURPOSE_ATTRIBUTION_UNAVAILABLE' { Label 'No local root certificate could be attributed to TLS inspection.' 'No se pudo atribuir ningún certificado raíz local a la inspección TLS.' }
             }
         }
         if ($detail) { $reason = (Enc $detail) + '<br><small>' + $reason + '</small>' }
@@ -733,7 +761,11 @@ function New-ConsoleReportHtml {
                 '</th><th>' + (Label 'Windows route and HTTP' 'Ruta de Windows y HTTP') +
                 '</th></tr></thead><tbody>' + ($serviceRows -join '') + '</tbody></table></div>'
             if ($missingProxy) {
-                '<p class="note gap">' + (Label 'HTTP skipped where the Windows proxy route could not be confirmed. Automatic discovery and proxy scripts are not run.' 'Se omitió HTTP donde no se pudo confirmar la ruta del proxy de Windows. No se ejecutan la detección automática ni los scripts de proxy.') + '</p>'
+                if ($LegacyCoverageText) {
+                    '<p class="note gap">' + (Label 'HTTP skipped where the Windows proxy route could not be confirmed. Automatic discovery and proxy scripts are not run.' 'Se omitió HTTP donde no se pudo confirmar la ruta del proxy de Windows. No se ejecutan la detección automática ni los scripts de proxy.') + '</p>'
+                } else {
+                    '<p class="note gap">' + (Label 'HTTP skipped where the Windows proxy route could not be confirmed. See collection coverage for details.' 'Se omitió HTTP donde no se pudo confirmar la ruta del proxy de Windows. Consulta los detalles en la cobertura de recopilación.') + '</p>'
+                }
             }
             '<p class="note">' + (Label 'Each row covers one destination. A portal response cannot verify SYSTEM access, Defender sensor reporting, enrollment or application delivery.' 'Cada fila cubre un destino. Una respuesta del portal no confirma el acceso de SYSTEM, los informes del sensor de Defender, la inscripción ni la distribución de aplicaciones.') + '</p>'
         }

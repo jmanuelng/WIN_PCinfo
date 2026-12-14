@@ -11,15 +11,30 @@ function Add-ControlledConnectivitySources {
     foreach($name in @('Get-MicrosoftConnectivityExecutionContext','Invoke-MicrosoftConnectivityDnsPhase','Invoke-MicrosoftConnectivityTcpPhase','Invoke-MicrosoftConnectivityTlsPhase','Invoke-MicrosoftConnectivityHttpPhase')) {
         $ModuleText=$ModuleText.Replace("function $name {","function Unused-$name {")
     }
+    if($Scenario -eq 'WindowsDiscovery'){
+        # Fixture supplies the explicit operator choice. No Windows resolver
+        # runs even if one of the ordinary phase adapters is changed.
+        $ModuleText=$ModuleText.Replace('$connectivityContext=if($Request.networkBehavior',
+            '$ValidationContext|Add-Member NoteProperty ConsoleProxyDiscovery $true -Force; $connectivityContext=if($Request.networkBehavior')
+        $ModuleText=$ModuleText.Replace('function Invoke-WindowsProxyDiscovery {','function Unused-Invoke-WindowsProxyDiscovery {')
+    }
     $ModuleText += @'
 
 $script:ConnectivityCase='__CASE__'
+function Invoke-WindowsProxyDiscovery {
+    param($EndpointUri,$DeadlineMilliseconds,$CancellationToken)
+    $state=$script:StatusDeskTransport.State
+    if(!$state.ContainsKey('WindowsLookups')){$state.WindowsLookups=0}
+    $state.WindowsLookups++
+    'http://192.0.2.80:8080/'
+}
 function Get-MicrosoftConnectivityExecutionContext {
     param($Policy,[switch]$Synthetic)
+    $automatic=$script:ConnectivityCase -in 'AutomaticProxy','WindowsDiscovery'
     $proxy=$script:ConnectivityCase -in @('WindowsProxy','ProxyBlocked','ProxyOnly','ProxyInvalidChain','ProxyTlsFailure','Suspected')
     $address=if($script:ConnectivityCase -eq 'ContextChanged' -and $script:StatusDeskTransport.State.ContainsKey('ConnectivityRequests')){'192.0.2.54'}else{'192.0.2.53'}
     [pscustomobject]@{ resolverState='Available'; resolvers=@($address); routes=@($Policy.endpoints | ForEach-Object {
-        [pscustomobject]@{endpointId=$_.endpointId;supported=($script:ConnectivityCase -ne 'AutomaticProxy');transportMode=$(if($proxy){'WindowsProxy'}elseif($script:ConnectivityCase -eq 'AutomaticProxy'){'Indeterminate'}else{'Direct'});proxyState=$(if($proxy){'Used'}elseif($script:ConnectivityCase -eq 'AutomaticProxy'){'Unavailable'}else{'Bypassed'});proxyReason=$(if($script:ConnectivityCase -eq 'AutomaticProxy'){'CONNECTIVITY.PROXY_AUTODETECT'}else{''});proxyUri=$(if($proxy){'http://192.0.2.80:8080/'}else{$null})}
+        [pscustomobject]@{endpointId=$_.endpointId;supported=(!$automatic);transportMode=$(if($proxy){'WindowsProxy'}elseif($automatic){'Indeterminate'}else{'Direct'});proxyState=$(if($proxy){'Used'}elseif($automatic){'Unavailable'}else{'Bypassed'});proxyReason=$(if($automatic){'CONNECTIVITY.PROXY_AUTODETECT'}else{''});proxyUri=$(if($proxy){'http://192.0.2.80:8080/'}else{$null})}
     }) }
 }
 function Register-ControlledConnectivityRequest {
@@ -75,6 +90,7 @@ function Assert-ConnectivitySourceReport {
         Redirect {@(24,0,'Indeterminate')}
         ProxyBlocked {@(24,0,'Indeterminate')}
         AutomaticProxy {@(18,0,'Indeterminate')}
+        WindowsDiscovery {@(24,6,'NotObservedWithinCompletedTests')}
         ContextChanged {@(1,0,'Indeterminate')}
         LocalOnly {@(0,0,'Indeterminate')}
         default {throw 'Undeclared controlled case.'}
@@ -88,17 +104,26 @@ function Assert-ConnectivitySourceReport {
     # Console B projection too, using only the verified synthetic record.
     $catalog=Get-MicrosoftConnectivityPolicy (Get-Command ConvertFrom-Json)
     $console=New-ConsoleReportHtml -Record $Record -TechnicalHtml $Html -Language en -ServicePolicy $catalog
+    Assert-Equal ($Scenario -eq 'LocalOnly') $Html.Contains('Local Only has no approved service target') 'certificate-store coverage must agree with the recorded network mode'
     if ($Scenario -eq 'LocalOnly') {
         Assert-Equal $false $console.Contains('id="services"') 'Local Only has no approved target list'
         foreach ($target in $catalog.endpoints) {
             Assert-Equal $false $console.Contains($target.dnsName) 'no target name leaks into Local Only'
         }
     } else {
+        Assert-Equal $true $Html.Contains('Service TLS chains are reported separately') 'technical evidence separates endpoint chains from local certificate stores'
+        Assert-Equal $true $console.Contains('See Connectivity for the direct TLS chain') 'the certificate panel points to endpoint evidence'
+        Assert-Equal $false $console.Contains('Automatic discovery and proxy scripts are not run.') 'automatic routing is not presumed absent'
         $table=[regex]::Match($console,'(?s)<table id="services">.*?</table>').Value
         Assert-Equal 6 ([regex]::Matches($table,'<th scope="row">')).Count 'one row per observed destination'
         foreach ($target in $catalog.endpoints) {
             Assert-Equal $true $table.Contains(('<strong>'+$target.serviceGroup+'</strong><br>'+$target.purpose+'<br><small>'+$target.dnsName+'</small>')) 'service and exact endpoint are grouped'
         }
+    }
+    if($Scenario -eq 'WindowsDiscovery'){
+        Assert-Equal 6 $State.WindowsLookups 'one opt-in resolution per target'
+        Assert-Equal 6 @($Record.observations | Where-Object { $_.fieldId -eq 'field:connectivity.proxy.state' -and $_.value -eq 'Used' }).Count 'all routes use the resolved proxy'
+        Assert-Equal $false $console.Contains('192.0.2.80:8080') 'Windows route remains private'
     }
     if($Scenario -eq 'AutomaticProxy'){
         Assert-Equal $true $console.Contains('Automatic proxy discovery is enabled') 'explain why automatic routing could not be evaluated'

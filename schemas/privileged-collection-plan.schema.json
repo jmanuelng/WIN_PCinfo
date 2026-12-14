@@ -22,12 +22,13 @@
     },
     "operations": {
       "type": "array",
-      "minItems": 3,
-      "maxItems": 3,
+      "minItems": 4,
+      "maxItems": 4,
       "prefixItems": [
         { "$ref": "#/$defs/firmwareTpm" },
         { "$ref": "#/$defs/localAdministrators" },
-        { "$ref": "#/$defs/effectivePolicy" }
+        { "$ref": "#/$defs/effectivePolicy" },
+        { "$ref": "#/$defs/machineMsix" }
       ],
       "items": false
     },
@@ -44,7 +45,7 @@
         "acl": { "const": "InitiatingUserAndAdministrators" },
         "requirePeerProcessId": { "const": true },
         "requireArtifactDigest": { "const": true },
-        "assessmentEvidenceContract": { "const": "FirmwareTpmLocalAdministratorsAndEffectivePolicyProjectionV1" }
+        "assessmentEvidenceContract": { "const": "FirmwareTpmLocalAdministratorsEffectivePolicyAndMachineMsixProjectionV1" }
       }
     },
     "worker": {
@@ -102,6 +103,7 @@
     },
     "firmwareTpm": { "allOf": [{ "$ref": "#/$defs/operation" }, { "properties": { "operationId": { "const": "observe-firmware-tpm" } } }] },
     "localAdministrators": { "allOf": [{ "$ref": "#/$defs/operation" }, { "properties": { "operationId": { "const": "observe-local-administrators" } } }] },
-    "effectivePolicy": { "allOf": [{ "$ref": "#/$defs/operation" }, { "properties": { "operationId": { "const": "observe-effective-policy" } } }] }
+    "effectivePolicy": { "allOf": [{ "$ref": "#/$defs/operation" }, { "properties": { "operationId": { "const": "observe-effective-policy" } } }] },
+    "machineMsix": { "allOf": [{ "$ref": "#/$defs/operation" }, { "properties": { "operationId": { "const": "observe-msix-all-users" } } }] }
   }
 }

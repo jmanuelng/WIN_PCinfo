@@ -12,7 +12,7 @@ $plan = [pscustomobject][ordered]@{
     privilege=[pscustomobject][ordered]@{
         maximumUacInteractions=1; privilegedOperationsFrozen=$true
         privilegedOperations=@(
-            foreach ($id in @('observe-firmware-tpm','observe-local-administrators','observe-effective-policy')) {
+            foreach ($id in @('observe-firmware-tpm','observe-local-administrators','observe-effective-policy','observe-msix-all-users')) {
                 [pscustomobject]@{operationId=$id; context='Administrator'; parameters=[pscustomobject]@{}}
             }
             [pscustomobject]@{operationId='observe-mdm-system-context'; context='LocalSystem'}

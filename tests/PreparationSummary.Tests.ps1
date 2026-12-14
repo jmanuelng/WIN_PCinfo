@@ -58,7 +58,8 @@ Assert-Equal 13 @($automationSummary.plan.scope.capabilities | Where-Object disp
 Assert-Equal 'CAP-0015' @($automationSummary.plan.scope.capabilities | Where-Object disposition -eq 'DependencyAdded')[0].id `
     'the controlled-run dependency is resolved'
 
-Assert-Equal 29 $automationSummary.plan.operations.Count 'every release-enabled capability has one frozen operation or control'
+Assert-Equal 30 $automationSummary.plan.operations.Count 'software has separate standard and administrator operations'
+Assert-Equal 1 @($automationSummary.plan.privilege.privilegedOperations | Where-Object operationId -eq 'observe-msix-all-users').Count 'all-user registration collection is disclosed before UAC'
 Assert-Equal 'observe-firmware-tpm' $automationSummary.plan.firmwareReadiness.collector.operationId `
     'the Firmware Readiness collector is frozen before the one approval'
 Assert-Equal 'Administrator' $automationSummary.plan.firmwareReadiness.collector.executionContext `
@@ -74,7 +75,7 @@ Assert-Equal 'observe-device-registration|observe-enrollment-context|observe-mdm
 Assert-Equal 'StandardUser|StandardUser|LocalSystem' `
     (@($automationSummary.plan.identityEnrollment.collectors.executionContext) -join '|') `
     'the immutable plan keeps identity execution contexts separate'
-Assert-Equal 4 $automationSummary.plan.privilege.privilegedOperations.Count 'administrator and SYSTEM work is concrete and frozen'
+Assert-Equal 5 $automationSummary.plan.privilege.privilegedOperations.Count 'administrator and SYSTEM work is concrete and frozen'
 Assert-Equal 'LocalOnly' $automationSummary.plan.network.behavior 'local-only behavior is explicit'
 Assert-Equal 0 $automationSummary.plan.network.plannedRequests.Count 'local-only plans no assessment requests'
 Assert-Equal 'op:microsoft-connectivity.collect' `

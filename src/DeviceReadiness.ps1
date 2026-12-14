@@ -1230,9 +1230,12 @@ function New-DeviceReadinessReportBytes {
         [Parameter()] $MicrosoftConnectivityPolicy,
         [Parameter()][ValidateSet('Original','ReRendered','ReEvaluated')][string]$DerivationKind = 'Original',
         [Parameter()][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceReportSha256,
-        [Parameter()][ValidateSet('', 'en', 'es')][string] $ConsoleReportLanguage = ''
+        [Parameter()][ValidateSet('', 'en', 'es')][string] $ConsoleReportLanguage = '',
+        [switch] $LegacyCoverageText
     )
 
+    # Prior reports must be reconstructed exactly for protected reopening.
+    $renderer = if ($LegacyCoverageText) { 'assessment-report/1.1.1' } else { 'assessment-report/1.1.2' }
     if (($DerivationKind -ne 'Original') -ne (-not [string]::IsNullOrEmpty($SourceReportSha256))) {
         throw 'A derived report requires its source report digest; an original report cannot claim a source report.'
     }
@@ -1606,7 +1609,7 @@ $identityGuidance
 <h3>Network-dependent checks not attempted</h3><ul>$($probeRows -join '')</ul>
 <details><summary>Restricted local topology evidence</summary><ul>$($topologyRows -join '')</ul></details>
 <p>Interface indices connect adapter, address, profile, route and resolver observations. Names are display evidence. Multiple routes do not establish which path a future connection will use. Hardware classification remains unknown when the observed interface type cannot establish it.</p>
-<p>Proxy evidence covers the initiating user's Internet Settings only. WinHTTP, service-account and effective PAC settings were not assessed. Configured resolver addresses and PAC URLs were read without name resolution or script retrieval. VPN evidence covers the bounded current-user RAS phonebook only; all-user and third-party VPN registrations were not assessed. Security-component coverage remains Unsupported when no approved offline source is available.</p>
+<p>$(if (!$LegacyCoverageText) { 'For local topology only, the following limits apply. ' })Proxy evidence covers the initiating user's Internet Settings only. WinHTTP, service-account and effective PAC settings were not assessed. Configured resolver addresses and PAC URLs were read without name resolution or script retrieval. VPN evidence covers the bounded current-user RAS phonebook only; all-user and third-party VPN registrations were not assessed. Security-component coverage remains Unsupported when no approved offline source is available.</p>
 <p>Product or component names are inventory evidence only. They do not establish health, approval, reachability, trust, compliance, or future compatibility. WIN-PCInfo does not change an adapter, route, resolver, proxy, VPN, firewall, connection, or other network configuration.</p>
 "@
     }else{''}
@@ -1752,6 +1755,7 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
 <p>Display name and publisher are metadata, not identity. Versions are preserved as provider text without semantic-version assumptions. An observed registration does not prove compatibility, support, licensing, safety, health, approval, or migration success; confirm retained dependencies against the target design.</p>
 "@
     }else{''}
+    $networkMode = Get-AssessmentReportNetworkMode -Record $Record
     $certificateFinding=$Record.findings|Where-Object ruleId -eq 'rule:certificate.presence/1.0.0'|Select-Object -First 1
     $certificateSection=if($null -ne $certificateFinding){
         if($null -eq $CertificateTrustPolicy){throw 'Certificate Trust guidance requires its frozen policy definition.'}
@@ -1763,6 +1767,16 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
             $trustOutcome=[string]@($Record.findings|Where-Object findingId -like "finding:certificate-trust-$scopeSuffix`:*")[0].outcome
             $keyOutcome=[string]@($Record.findings|Where-Object findingId -like "finding:certificate-key-protection-$scopeSuffix`:*")[0].outcome
             $storeContext=if(@($purpose.stores).Count){' Selected stores: '+(@($purpose.stores)-join ', ')+'.'}else{' No attributable store or service target is selected.'}
+            $limitation = [string]$purpose.limitation
+            if (!$LegacyCoverageText -and $purpose.purposeId -eq 'ServiceConnectivity' -and $networkMode -ne 'LocalOnly') {
+                # Endpoint TLS chains belong to the protocol check, independently
+                # of whether a local store can be attributed to a service.
+                $limitation = 'The local store check does not associate a certificate with a service.'
+                if ($networkMode -eq 'MicrosoftConnectivityEnabled') {
+                    $limitation += ' Service TLS chains are reported separately under Microsoft service connectivity when observed.'
+                }
+                $storeContext = ''
+            }
             $coverageReason=if($purposeCoverage.state -ne 'Complete'){' Coverage reason: '+[string]$purposeCoverage.reasonCode+'.'}else{''}
             '<li><strong>'+[Net.WebUtility]::HtmlEncode([string]$purpose.purposeId)+':</strong> '+
                 [Net.WebUtility]::HtmlEncode([string]$purposeCoverage.state)+'. Presence: '+
@@ -1770,7 +1784,7 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
                 [Net.WebUtility]::HtmlEncode($validityOutcome)+'. Chain and trust: '+
                 [Net.WebUtility]::HtmlEncode($trustOutcome)+'. Key protection: '+
                 [Net.WebUtility]::HtmlEncode($keyOutcome)+'. '+
-                [Net.WebUtility]::HtmlEncode([string]$purpose.limitation+$storeContext+$coverageReason)+'</li>'
+                [Net.WebUtility]::HtmlEncode($limitation+$storeContext+$coverageReason)+'</li>'
         })
         $certificateSubjects=@($Record.subjects|Where-Object kind -eq Certificate)
         $certificateRows=@($certificateSubjects|ForEach-Object {
@@ -1794,7 +1808,6 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
         if($null -eq $MicrosoftConnectivityPolicy){throw 'Microsoft Connectivity guidance requires its frozen policy definition.'}
         $inspectionFinding=@($Record.findings|Where-Object ruleId -eq 'rule:microsoft-connectivity.tls-inspection/1.0.0')[0]
         $connectivityCoverage=@($Record.coverage|Where-Object scopeId -in @($MicrosoftConnectivityPolicy.scopes.scopeId))
-        $networkMode = Get-AssessmentReportNetworkMode -Record $Record
         $targetSection = if ($networkMode -eq 'LocalOnly') {
             '<p>Local Only. No targets were approved. Zero assessment network requests were attempted.</p>'
         } elseif ($networkMode -eq 'MicrosoftConnectivityEnabled') {
@@ -1821,12 +1834,22 @@ $(if ($suffixRows.Count) { '<details><summary>Exact shared software text suffixe
                 (New-AssessmentObservationReportValue -Observation $_ -Anchors $observationAnchors)
             }) -join '<br>')+'</li>'
         })
+        $routeExplanation = if ($LegacyCoverageText) {
+@'
+<p>The separate DNS/TCP/TLS and chain fields describe the direct path. HTTP state describes the selected direct or static-proxy HEAD path: CertificateChainInvalid preserves that path's certificate rejection; TlsAuthenticationFailed preserves other TLS authentication failures. These do not overwrite direct-path evidence or imply a tenant authorization result.</p>
+<p>Approval binds the active Windows resolver choice and a private snapshot of visible active-interface DNS servers and current-user static proxy routes. Each new protocol operation checks that snapshot again. Changed or unavailable context stops new requests. Automatic PAC/WPAD, WinHTTP/service proxy context and tenant-specific resolver policy are not inferred. Windows owns name resolution; the count describes logical protocol attempts, not packets or all delegated resolver traffic.</p>
+'@
+        } else {
+@'
+<p>DNS, TCP, TLS and chain results describe the direct path. HTTP describes the HEAD request over the selected direct or proxy route. CertificateChainInvalid indicates certificate rejection on that route. TlsAuthenticationFailed indicates another TLS authentication failure. These results do not establish tenant authorization.</p>
+<p>Windows resolves names. The count covers logical protocol attempts and excludes individual packets and delegated resolver traffic. The approved local settings are checked again before each new operation. Unconfirmed proxy routes prevent the HTTP check. This user session cannot establish the route used by a Windows service.</p>
+'@
+        }
 @"
 <h2>Microsoft service connectivity and enrollment discovery</h2>
 <p>Catalog version $([Net.WebUtility]::HtmlEncode([string]$MicrosoftConnectivityPolicy.catalogVersion)). Connectivity finding: $([Net.WebUtility]::HtmlEncode([string]$connectivityFinding.outcome)). TLS inspection finding: $([Net.WebUtility]::HtmlEncode([string]$inspectionFinding.outcome)). Covered protocol scopes: $($connectivityCoverage.Count).</p>
 <p>DNS, TCP, TLS negotiation, offline certificate-chain evaluation, Windows proxy behavior, bounded HTTP metadata, and enrollment-discovery evidence are separate observations. A failure in one layer is not relabeled as a failure in another.</p>
-<p>The separate DNS/TCP/TLS and chain fields describe the direct path. HTTP state describes the selected direct or static-proxy HEAD path: CertificateChainInvalid preserves that path's certificate rejection; TlsAuthenticationFailed preserves other TLS authentication failures. These do not overwrite direct-path evidence or imply a tenant authorization result.</p>
-<p>Approval binds the active Windows resolver choice and a private snapshot of visible active-interface DNS servers and current-user static proxy routes. Each new protocol operation checks that snapshot again. Changed or unavailable context stops new requests. Automatic PAC/WPAD, WinHTTP/service proxy context and tenant-specific resolver policy are not inferred. Windows owns name resolution; the count describes logical protocol attempts, not packets or all delegated resolver traffic.</p>
+$routeExplanation
 $targetSection
 <details><summary>Restricted per-endpoint connectivity evidence</summary><ul>$($resultRows -join '')</ul></details>
 <p>TLS inspection is Confirmed only with independent proxy-policy and certificate-path corroboration; Suspected, NotObservedWithinCompletedTests, and Indeterminate remain distinct. A certificate difference alone is not confirmation.</p>
@@ -1864,7 +1887,7 @@ $targetSection
         -MicrosoftConnectivityPolicy $MicrosoftConnectivityPolicy `
         -CrossDomainPolicy $crossDomainPolicy
     $jsonCommand = $ExecutionContext.InvokeCommand.GetCommand('ConvertTo-Json', [Management.Automation.CommandTypes]::Cmdlet)
-    $renderInputs = [ordered]@{ renderer = 'assessment-report/1.1.1'; language = 'en'; record = $Record
+    $renderInputs = [ordered]@{ renderer = $renderer; language = 'en'; record = $Record
         definitions = @($FirmwarePolicy,$IdentityEnrollmentPolicy,$AdministratorExposurePolicy,$EffectivePolicyPolicy,
             $ResourceDependenciesPolicy,$NetworkTopologyPolicy,$SoftwareInventoryPolicy,$CertificateTrustPolicy,
             $MicrosoftConnectivityPolicy,$crossDomainPolicy) }
@@ -2098,7 +2121,7 @@ summary { cursor: pointer; font-weight: 600; }
 </section>
 <section id="evidence">
 <h2>Evidence and provenance</h2>
-<details><summary>Report derivation</summary><p>$DerivationKind; renderer assessment-report/1.1.1, English. Input SHA-256 (record and definitions): $inputDigest. Source report SHA-256: $SourceReportSha256. References fN/rN/oN use zero-based canonical finding/recommendation/observation positions in assessment-record.json; each observation identifies its field, subject and provenance.</p></details>
+<details><summary>Report derivation</summary><p>$DerivationKind; renderer $renderer, English. Input SHA-256 (record and definitions): $inputDigest. Source report SHA-256: $SourceReportSha256. References fN/rN/oN use zero-based canonical finding/recommendation/observation positions in assessment-record.json; each observation identifies its field, subject and provenance.</p></details>
 <p><strong>Observations:</strong> The detailed sections below preserve bounded Windows observations and provenance without relabeling them as findings.</p>
 <h2>Device, Windows, activation, and power context</h2><p>$summary</p>
 $($familyAnchors['device'])
@@ -2190,7 +2213,7 @@ $crossDomainSection
         '</p>(?=\s*(?:<(?:p|h[1-6]|ul|ol|dl|div|details|section|aside|nav|table)\b|</(?:body|div|section|header|main)>))'
     )){$html=[regex]::Replace($html,$pattern,'')}
     if ($ConsoleReportLanguage) {
-        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy
+        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy -LegacyCoverageText:$LegacyCoverageText
     }
     # Return the bounded buffer as one value. Enumerating each byte through
     # PowerShell created a boxed pipeline object per byte and a second buffer.
@@ -2776,6 +2799,7 @@ function Invoke-DeviceReadinessSlice {
         $connectivityRequested=[bool]$sliceSelection.connectivityRequested
         $firmwareRequested = -not $isFixture -or $firmwareScenario -ne 'None'
         $sliceStage='PRIVILEGE'
+        $machineMsix=$null
         if (($firmwareRequested -or $administratorRequested -or $effectivePolicyRequested) -and (Enter-AssessmentCollectionStageIfActive -Stage Privilege)) {
             $systemPlanResult=if ($identityRequested) {
                 New-SystemCollectionPlan -PreparationPlan $PreparationPlan -PreparationPlanDigest $PlanDigest
@@ -2790,7 +2814,11 @@ function Invoke-DeviceReadinessSlice {
                     [string]$initiatingIdentity.User.Value
                 } else { '' }
             } finally { $initiatingIdentity.Dispose() }
+            $readMachineMsix=$softwareRequested -and -not $sliceSelection.usesSyntheticPrerequisites -and
+                -not $isFixture -and $assessmentSid.Length -gt 0
+            $msixStart=[DateTimeOffset]::UtcNow.ToString('o')
             $privilegeResult = Invoke-PrivilegedCollectionPlan `
+                -MachineMsixScenario $(if($readMachineMsix){'Live'}else{'None'}) `
                 -PreparationPlan $PreparationPlan -PlanDigest $PlanDigest `
                 -AssessmentUserContext 'subject:assessment-user:primary' `
                 -AssessmentUserSid $assessmentSid `
@@ -2801,6 +2829,10 @@ function Invoke-DeviceReadinessSlice {
                 -SystemPlanResult $systemPlanResult -SystemValidationScenario $(
                     if($isEffectivePolicyFixture -and $effectivePolicyScenario -eq 'DeniedSystem'){'Denied'}
                     elseif([bool]$sliceSelection.usesSyntheticPrerequisites){'SyntheticSuccess'}else{''})
+            $msixEnd=[DateTimeOffset]::UtcNow.ToString('o')
+            if($readMachineMsix -and $privilegeResult.PSObject.Properties['PrivateMachineMsixCollectorResult']){
+                $machineMsix=$privilegeResult.PrivateMachineMsixCollectorResult
+            }
             $privilegeState = [string]$privilegeResult.state
             $privilegeUacInteractionCount = [int]$privilegeResult.elevation.uacInteractionCount
             $collectionStarted = $collectionStarted -or [bool]$privilegeResult.executionStarted
@@ -2966,9 +2998,14 @@ function Invoke-DeviceReadinessSlice {
                 Invoke-SoftwareInventoryCollection -Policy $softwarePolicy -ValidationScenario $softwareScenario
             }else{
                 Invoke-SoftwareInventoryCollection -Policy $softwarePolicy -Live `
+                    -MachineMsixCollected:($null -ne $machineMsix -and $machineMsix.state -in 'Complete','Partial') `
                     -AssessmentUserSid $(if($null -ne $identityCollector){[string]$identityCollector.privateAssessmentUserSid}else{''})
             }
             $collectionStarted=$true
+            if($null -ne $machineMsix -and [bool]$softwareCollector.cleanupVerified){
+                $softwareCollector=Merge-SoftwareInventoryMachineResult -CollectorResult $softwareCollector `
+                    -MachineResult $machineMsix -Policy $softwarePolicy -StartedAt $msixStart -CompletedAt $msixEnd
+            }
             if(-not [bool]$softwareCollector.cleanupVerified){$exception=[InvalidOperationException]::new('The Software Inventory worker cleanup was not verified.');$exception.Data['ReasonCode']='SOFTWARE.COLLECTOR_CLEANUP_INCOMPLETE';throw $exception}
         }
         if($certificateRequested -and (Enter-AssessmentCollectionStageIfActive -Stage certificate)){
@@ -2990,6 +3027,7 @@ function Invoke-DeviceReadinessSlice {
                     -NetworkBehavior ([string]$PreparationPlan.network.behavior)
             }else{
                 Invoke-MicrosoftConnectivityCollection -Policy $connectivityPolicy -Live `
+                    -CancellationToken (Get-AssessmentCancellationToken) `
                     -ConnectivityContext $ConnectivityContext `
                     -ContextDigest $(if($null -ne $PreparationPlan.network.context){[string]$PreparationPlan.network.context.snapshotDigest}else{''}) `
                     -NetworkBehavior ([string]$PreparationPlan.network.behavior)

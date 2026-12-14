@@ -6,6 +6,31 @@ function Add-ControlledSoftwareSources {
     param([string]$ModuleText,[string]$Scenario)
     $ModuleText=$ModuleText.Replace('Invoke-ControlledSoftwareInventoryCollection -Policy $Policy -ValidationScenario Empty }',
         'Invoke-ControlledSoftwareInventoryCollection -Policy $Policy -Live -AssessmentUserSid ''S-1-5-21-100-200-300-1001'' }')
+    if($Scenario -eq 'MachineMsix'){
+        # Stand in for only the protected administrator reply. The user
+        # collection, merge, provenance, canonical record and report are real.
+        $ModuleText=$ModuleText.Replace('param($Policy, [switch]$Live, $AssessmentUserSid)',
+            'param($Policy, [switch]$Live, $AssessmentUserSid, [switch]$MachineMsixCollected)')
+        $ModuleText=$ModuleText.Replace('Invoke-ControlledSoftwareInventoryCollection -Policy $Policy -Live',
+            'Invoke-ControlledSoftwareInventoryCollection -Policy $Policy -Live -MachineMsixCollected:$MachineMsixCollected')
+        $ModuleText=$ModuleText.Replace('$AdministratorScenario, $EffectivePolicyScenario, $CancellationToken, $SystemPlanResult, $SystemValidationScenario)',
+            '$AdministratorScenario, $EffectivePolicyScenario, $CancellationToken, $SystemPlanResult, $SystemValidationScenario, $MachineMsixScenario)')
+        # Exercise the standard-user launch on elevated test hosts too.
+        $ModuleText=$ModuleText.Replace('$initiatingPrincipal=[Security.Principal.WindowsPrincipal]::new($initiatingIdentity)',
+            '$initiatingPrincipal=Get-ControlledSoftwarePrincipal')
+        $marker='$script:StatusDeskTransport.State.PrivilegeCompleted=$true; $result }'
+        $reply=@'
+    if($MachineMsixScenario -cne 'Live' -or $result.state -ne 'Completed'){throw 'Unrequested machine reply.'}
+    $row=[pscustomobject]@{
+        adapterKind='Msix';scopeId='scope:software.msix.machine';queryContext='MachineAllUsers'
+        packageFamilyName='Synthetic.Package_synthetic';packageFullName='Synthetic.Package_4.3.2.1_x64__synthetic'
+        displayName='Synthetic.Package';publisherId='synthetic';versionMajor=4;versionMinor=3;versionBuild=2;versionRevision=1
+        architecture='X64';isBundle=$false;isFramework=$true;isResource=$false;isOptional=$false;statusOk=$true
+    }
+    $result | Add-Member NoteProperty PrivateMachineMsixCollectorResult ([pscustomobject]@{state='Complete';reasonCode='';adapterRows=@($row)})
+'@
+        $ModuleText=$ModuleText.Replace($marker,$reply+"`n"+$marker)
+    }
     $ModuleText=$ModuleText.Replace('function Get-SoftwareInventoryLiveSource {','function Get-OriginalSoftwareInventoryLiveSource {')
     $tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseInput($ModuleText,[ref]$tokens,[ref]$errors)
@@ -63,14 +88,22 @@ function Assert-SoftwareSourceReport {
     $registry=@($observations|Where-Object { $_.fieldId -eq 'field:software.registry.registration-id' -and $_.valueState -eq 'ObservedValue' })
     Assert-Equal $(if($Scenario -eq 'DeniedUser'){4}else{8}) $registry.Count 'duplicates and explicit user/machine views remain distinct'
     $packages=@($observations|Where-Object { $_.fieldId -eq 'field:software.msix.package-full-name' -and $_.valueState -eq 'ObservedValue' })
-    Assert-Equal $(if($Scenario -eq 'DeniedAllUsers'){5}else{10}) $packages.Count 'all five package types survive independent package scopes'
+    if($Scenario -eq 'MachineMsix'){
+        $admin=@($Record.collectorResults | Where-Object operationId -eq 'observe-msix-all-users')
+        Assert-Equal 1 $admin.Count 'independent machine collection'
+        Assert-Equal 'Administrator' $admin[0].executionContext 'only the machine scope uses elevation'
+        Assert-Equal 'scope:software.msix.machine' ($admin[0].intendedScopeIds -join '|') 'one approved scope'
+        Assert-Equal 8 @($coverage | Where-Object state -eq Complete).Count 'each software source completed'
+        Assert-Equal $true $Html.Contains('Synthetic.Package') 'protected application report retains machine evidence'
+    }
+    Assert-Equal $(if($Scenario -eq 'DeniedAllUsers'){5}elseif($Scenario -eq 'MachineMsix'){6}else{10}) $packages.Count 'all five package types survive independent package scopes'
     Assert-Equal 'Bundle|Framework|Main|Optional|Resource' ((@($observations|Where-Object fieldId -eq 'field:software.msix.package-type'|ForEach-Object value|Sort-Object -Unique))-join '|') 'package type flags are preserved rather than flattened to applications'
     if($Scenario -in @('Complete','Composite','Ambiguous','OrderReversed','Withdrawn','LogicalFailure')){
         Assert-Equal 8 @($coverage|Where-Object state -eq Complete).Count 'every selected source executes before claiming complete inventory coverage'
     }
     $annotations=@($Record.softwareRecognition)
     Assert-Equal ($msi.Count+$registry.Count+$packages.Count) $annotations.Count 'recognition annotates each preserved identity'
-    $exact=if($Scenario -eq 'DeniedAllUsers'){1}elseif($Scenario -in @('Ambiguous','OrderReversed','Withdrawn','LogicalFailure')){0}else{2}
+    $exact=if($Scenario -in 'DeniedAllUsers','MachineMsix'){1}elseif($Scenario -in @('Ambiguous','OrderReversed','Withdrawn','LogicalFailure')){0}else{2}
     Assert-Equal $exact @($annotations|Where-Object outcome -eq RecognizedExact).Count 'exact release PFN recognizes only the exact package'
     if($Scenario -eq 'LogicalFailure'){
         Assert-Equal 21 @($annotations|Where-Object outcome -eq NotEvaluated).Count 'logical catalog failure preserves all source inventory with explicit unevaluated annotations'

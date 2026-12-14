@@ -97,8 +97,10 @@ Write-Output 'PASS: the Microsoft Connectivity policy freezes exact endpoints, o
     if ($errors.Count -or !$gate) { throw 'Missing console consent gate.' }
     . ([scriptblock]::Create($gate.Extent.Text))
     $Network='MicrosoftConnectivityEnabled'
+    $WindowsDiscovery=$false
     $plan=[pscustomobject]@{
         network=@{behavior=$Network;authenticatedCloudCollection=$false;automaticTelemetry=$false
+            context=@{proxy='FrozenCurrentUserStaticProxyOrDirect'}
             plannedRequests=@([pscustomobject]@{protocol='DNS'},[pscustomobject]@{protocol='TCP-TLS-HTTP'})}
         output=@{destination='synthetic';protection=@{mode='LocalPackageProtector'};recipientProfile=@{mode='None'}}
         cleanup=@{staleRunRecovery=@{requested=$false}}
@@ -106,6 +108,16 @@ Write-Output 'PASS: the Microsoft Connectivity policy freezes exact endpoints, o
     }
     $summary=@{readyForApproval=$true;plan=$plan}
     Assert-Equal $true (Confirm-ConsolePlan $summary synthetic) 'exact release catalog is shown and admitted'
+    $WindowsDiscovery=$true
+    Assert-Equal $false (Confirm-ConsolePlan $summary synthetic) 'discovery requires matching plan'
+    $plan.network.context.proxy='FrozenCurrentUserWithWindowsDiscovery'
+    Assert-Equal $false (Confirm-ConsolePlan $summary synthetic) 'discovery is disclosed as a network operation'
+    $plan.network.plannedRequests+=@([pscustomobject]@{protocol='Windows-WPAD'})
+    Assert-Equal $true (Confirm-ConsolePlan $summary synthetic) 'independent Windows discovery approval'
+    $WindowsDiscovery=$false
+    Assert-Equal $false (Confirm-ConsolePlan $summary synthetic) 'cannot silently add discovery'
+    $plan.network.context.proxy='FrozenCurrentUserStaticProxyOrDirect'
+    $plan.network.plannedRequests=$plan.network.plannedRequests[0..1]
     foreach ($change in 'version','url','owner','method','extra','omitted') {
         $copy=Get-MicrosoftConnectivityPolicy (Get-Command ConvertFrom-Json)
         switch ($change) {

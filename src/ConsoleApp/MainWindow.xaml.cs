@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private bool spanish = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "es";
     private bool reportSpanish;
     private bool localOnly;
+    private bool windowsDiscovery;
     private bool demoDenied;
     private bool gaps;
     private bool partialResult;
@@ -153,7 +154,7 @@ public partial class MainWindow : Window
     {
         failure = package = inventoryStatus = "";
         gaps = partialResult = viewed = existing = false;
-        localOnly = demoDenied = false;
+        localOnly = windowsDiscovery = demoDenied = false;
         reportSpanish = spanish;
         folder = engine.DefaultFolder;
         Go(Page.Welcome);
@@ -174,7 +175,7 @@ public partial class MainWindow : Window
         duration.Restart();
         timer.Start();
         Go(Page.Running);
-        engine.Start(localOnly, reportSpanish ? "es" : "en", folder, demoDenied);
+        engine.Start(localOnly, reportSpanish ? "es" : "en", folder, demoDenied, !localOnly && windowsDiscovery);
     }
 
     private void RequestCancel()

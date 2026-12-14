@@ -76,6 +76,29 @@ $deniedValidation=Test-CanonicalRecord $denied
 Assert-Equal 'CONTRACT.ACCEPTED' $deniedValidation.reasonCode 'Assessment User denial produces canonical indeterminate findings'
 Assert-Equal 'Indeterminate' @($denied.findings|Where-Object ruleId -eq 'rule:software.assessment-user-inventory/1.0.0')[0].outcome 'denied user evidence cannot become a negative finding'
 
+# The release coordinator receives an independent administrator result and
+# one verified standard user collection. Keep both observations attributable
+# through the canonical record, guidance and recognition reducers.
+$splitCollector=Invoke-SoftwareInventoryCollection -Policy $softwarePolicy -ValidationScenario UserAndMachine
+$splitCollector.validationFixture=$false
+$splitCollector.envelope.executionContext='StandardUser'
+$splitCollector.payload.observedExecutionContext='StandardUser'
+$row=Get-Content -Raw (Join-Path $PSScriptRoot 'fixtures/software-inventory/adapter-msix.json') | ConvertFrom-Json
+$row.scopeId='scope:software.msix.machine'
+$row.queryContext='MachineAllUsers'
+$privileged=[pscustomobject]@{state='Complete';reasonCode='';adapterRows=@($row)}
+$splitCollector=Merge-SoftwareInventoryMachineResult -CollectorResult $splitCollector -MachineResult $privileged `
+    -Policy $softwarePolicy -StartedAt $splitCollector.envelope.startedAt -CompletedAt $splitCollector.envelope.completedAt
+$split=Add-SoftwareInventoryEvidenceRecord (New-NetworkReadyRecord) $splitCollector $softwarePolicy
+Assert-Equal 6 $splitCollector.payload.entries.Count 'the new machine source replaces the previous query exactly once'
+Assert-Equal 2 @($split.collectorResults|Where-Object collectorId -eq 'collector:windows.software-inventory').Count 'independent collection envelopes'
+$splitValidation=Test-CanonicalRecord $split
+Assert-Equal 'CONTRACT.ACCEPTED' $splitValidation.reasonCode 'the administrator query owns a disjoint canonical machine scope'
+$split=Complete-ValidatedSoftwareInventoryAssessmentRecord $split $softwarePolicy $splitValidation
+$split=Add-SoftwareRecognitionAnnotations -Record $split -Entries @($splitCollector.payload.entries) -CatalogResult $recognitionCatalog
+Assert-Equal 'CONTRACT.ACCEPTED' (Test-CanonicalRecord $split).reasonCode 'separate administrator scope remains canonical under software recognition'
+Assert-Equal 6 $split.softwareRecognition.Count 'exactly one recognition outcome per registration'
+
 $maximumRecord=New-NetworkReadyRecord
 $maximumCollector=Invoke-SoftwareInventoryCollection -Policy $softwarePolicy -ValidationScenario AggregateMaximum
 $maximumRecord=Add-SoftwareInventoryEvidenceRecord -Record $maximumRecord `

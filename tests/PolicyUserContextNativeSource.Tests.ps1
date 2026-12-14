@@ -107,7 +107,7 @@ $maximumLength=0
 $policy=Get-PrivilegedCollectionPlanPolicy
 $systemPolicy=Get-SystemCollectionPlanPolicy
 $maximumDeadline=2 * [int]$policy.deadlines.connectMaximumMilliseconds +
-    3 * [int]$policy.deadlines.operationMaximumMilliseconds +
+    4 * [int]$policy.deadlines.operationMaximumMilliseconds +
     [int]$systemPolicy.deadlines.phaseMaximumMilliseconds +
     [int]$systemPolicy.deadlines.cleanupMaximumMilliseconds +
     [int]$systemPolicy.deadlines.cancellationGraceMilliseconds +
@@ -124,7 +124,7 @@ foreach($sample in 1..8){
         deadlineMilliseconds=$maximumDeadline;coordinatorProcessId=2147483647
         executableSha256=$hex[1];workerPayloadSha256=$hex[2];planDigest=$hex[3]
         workerFault='HangAfterPlan';firmwareScenario='CollectorFailure'
-        administratorScenario='AlternateAdministrator';effectivePolicyScenario='RemoteManagementCombinations'
+        administratorScenario='AlternateAdministrator';effectivePolicyScenario='RemoteManagementCombinations';machineMsixScenario='Denied'
         jobName=$policy.channel.jobNamePrefix+$hex[0].Substring(0,32)
         systemEnabled=$true;systemPlanDigest=$hex[4];validationFixture=$true
     }

@@ -22,6 +22,7 @@ $plan=[pscustomobject][ordered]@{
             [pscustomobject][ordered]@{operationId='observe-firmware-tpm';context='Administrator';parameters=[pscustomobject]@{}},
             [pscustomobject][ordered]@{operationId='observe-local-administrators';context='Administrator';parameters=[pscustomobject]@{}},
             [pscustomobject][ordered]@{operationId='observe-effective-policy';context='Administrator';parameters=[pscustomobject]@{}}
+            [pscustomobject][ordered]@{operationId='observe-msix-all-users';context='Administrator';parameters=[pscustomobject]@{}}
         )
     }
 }
@@ -260,7 +261,7 @@ public static class ControlledWsc
     $to=$workerSource.IndexOf('    if ($configuration.systemEnabled)',$from)
     $emit=[scriptblock]::Create($workerSource.Substring($from,$to-$from))
     $maximumBytes=(Get-PrivilegedCollectionPlanPolicy).channel.maximumMessageUtf8Bytes
-    $configuration=@{nonce='a'*64;planDigest='b'*64;firmwareScenario='Supported';administratorScenario='LocalPrincipal';effectivePolicyScenario='Live'}
+    $configuration=@{nonce='a'*64;planDigest='b'*64;firmwareScenario='Supported';administratorScenario='LocalPrincipal';effectivePolicyScenario='Live';machineMsixScenario='None'}
     $phaseId='phase:privileged:primary'; $assessmentUserSid='synthetic'
     $tokenSource=@{Token=[Threading.CancellationToken]::None}
     function Read-CiToolJson {

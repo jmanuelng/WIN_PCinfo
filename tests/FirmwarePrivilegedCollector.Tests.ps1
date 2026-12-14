@@ -22,6 +22,7 @@ $plan = [pscustomobject][ordered]@{
             [pscustomobject][ordered]@{operationId='observe-firmware-tpm';context='Administrator';parameters=[pscustomobject]@{}},
             [pscustomobject][ordered]@{operationId='observe-local-administrators';context='Administrator';parameters=[pscustomobject]@{}},
             [pscustomobject][ordered]@{operationId='observe-effective-policy';context='Administrator';parameters=[pscustomobject]@{}}
+            [pscustomobject][ordered]@{operationId='observe-msix-all-users';context='Administrator';parameters=[pscustomobject]@{}}
         )
     }
 }

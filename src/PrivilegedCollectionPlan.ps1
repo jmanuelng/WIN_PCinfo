@@ -103,8 +103,9 @@ function Get-PrivilegedCollectionPlanPolicy {
         $policy.release -ne '2.0.0-preview.1' -or
         $policy.policyId -ne 'win-pcinfo.privileged-collection-plan/1.0.0' -or
         $policy.elevation.maximumUacInteractions -ne 1 -or
-        @($operationIds).Count -ne 3 -or
-        @($operationIds | Sort-Object -Unique).Count -ne 3 -or
+        (@($operationIds) -join '|') -cne 'observe-firmware-tpm|observe-local-administrators|observe-effective-policy|observe-msix-all-users' -or
+        $policy.channel.assessmentEvidenceContract -cne 'FirmwareTpmLocalAdministratorsEffectivePolicyAndMachineMsixProjectionV1' -or
+        $policy.channel.maximumMessageUtf8Bytes -ne 16384 -or
         $policy.channel.maximumServerInstances -ne 1 -or
         @($policy.validationScenarios).Count -ne 9) {
         throw 'The privilege policy is not semantically closed.'
@@ -194,7 +195,7 @@ function Get-PrivilegedCollectionWorkerSource {
     # This is reviewed product source, not caller input. It is encoded directly
     # into the fixed PowerShell launch argument so there is no writable script
     # file to replace between validation and elevation. The worker understands
-    # one tiny framed protocol and three empty-parameter operation identities; it
+    # one tiny framed protocol and four empty-parameter operation identities; it
     # has no command parser, plug-in loader, path parameter, evidence serializer,
     # or credential input.
     $source = @'
@@ -209,8 +210,8 @@ try {
         $configurationRoot.EnumerateObject() | ForEach-Object Name
     )
     if ($configurationRoot.ValueKind -ne [System.Text.Json.JsonValueKind]::Object -or
-        $configurationNames.Count -ne 16 -or
-        @($configurationNames | Sort-Object -Unique).Count -ne 16) {
+        $configurationNames.Count -ne 17 -or
+        @($configurationNames | Sort-Object -Unique).Count -ne 17) {
         throw 'The privilege worker configuration is invalid.'
     }
 }
@@ -288,6 +289,136 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+
+// Windows Runtime metadata (Windows.Management.Deployment and
+// Windows.ApplicationModel). PowerShell 7 has no .NET Framework WinRT
+// projection. Use only the fixed parameterless PackageManager query here.
+// No package paths, manifests, individual users or activation commands.
+public static class WinPCInfoMachineMsix
+{
+    [DllImport("combase.dll")] private static extern int RoInitialize(uint mode);
+    [DllImport("combase.dll")] private static extern void RoUninitialize();
+    [DllImport("combase.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int WindowsCreateString(string value, uint length, out IntPtr result);
+    [DllImport("combase.dll")] private static extern int WindowsDeleteString(IntPtr value);
+    [DllImport("combase.dll")] private static extern IntPtr WindowsGetStringRawBuffer(IntPtr value, out uint length);
+    [DllImport("combase.dll")] private static extern int RoActivateInstance(IntPtr name, out IntPtr obj);
+
+    private const string Manager = "9a7d4b65-5e8f-4fc7-a2e5-7f6925cb8b53";
+    private const string Package2 = "a6612fb6-7688-4ace-95fb-359538e7aa01";
+    private const string Package3 = "5f738b61-f86a-4917-93d1-f1ee9d3b35d9";
+    private const string Package4 = "65aed1ae-b95b-450c-882b-6255187f397e";
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct VersionParts { public ushort Major, Minor, Build, Revision; }
+    private delegate int ReferenceGetter(IntPtr self, out IntPtr value);
+    private delegate int BooleanGetter(IntPtr self, out byte value);
+    private delegate int ArchitectureGetter(IntPtr self, out int value);
+    private delegate int VersionGetter(IntPtr self, out VersionParts value);
+
+    // IInspectable owns slots 0..5. Each returned interface is held only
+    // through its lexical using scope. HSTRINGs have separate ownership.
+    private sealed class Reference : IDisposable
+    {
+        private IntPtr ptr;
+        public Reference(IntPtr value) {
+            if (value == IntPtr.Zero) throw new InvalidOperationException();
+            ptr = value;
+        }
+        public void Dispose() {
+            if (ptr != IntPtr.Zero) { Marshal.Release(ptr); ptr = IntPtr.Zero; }
+        }
+        public Reference Query(string id) {
+            var iid = new Guid(id);
+            Marshal.ThrowExceptionForHR(Marshal.QueryInterface(ptr, in iid, out var value));
+            return new Reference(value);
+        }
+        private T Method<T>(int slot) where T : Delegate {
+            var entry = Marshal.ReadIntPtr(Marshal.ReadIntPtr(ptr), slot * IntPtr.Size);
+            return Marshal.GetDelegateForFunctionPointer<T>(entry);
+        }
+        private IntPtr Read(int slot) {
+            Marshal.ThrowExceptionForHR(Method<ReferenceGetter>(slot)(ptr, out var value));
+            return value;
+        }
+        public Reference Child(int slot) => new Reference(Read(slot));
+        public bool Flag(int slot) {
+            Marshal.ThrowExceptionForHR(Method<BooleanGetter>(slot)(ptr, out var value));
+            if (value > 1) throw new InvalidOperationException();
+            return value != 0;
+        }
+        public string Text(int slot, int max) {
+            IntPtr text=Read(slot);
+            try {
+                var raw=WindowsGetStringRawBuffer(text, out var count);
+                if (count==0 || count>max || raw==IntPtr.Zero) throw new InvalidOperationException();
+                var value=Marshal.PtrToStringUni(raw,(int)count);
+                if (string.IsNullOrWhiteSpace(value) || System.Text.Encoding.UTF8.GetByteCount(value)>max ||
+                    Array.Exists(value.ToCharArray(),char.IsControl)) throw new InvalidOperationException();
+                return value;
+            } finally { WindowsDeleteString(text); }
+        }
+        public string Architecture() {
+            Marshal.ThrowExceptionForHR(Method<ArchitectureGetter>(8)(ptr, out var code));
+            switch (code) {
+                case 0: return "X86"; case 5: return "Arm"; case 9: return "X64";
+                case 11: return "Neutral"; case 12: return "Arm64"; case 14: return "X86OnArm64";
+                default: return "Unknown";
+            }
+        }
+        public VersionParts Version() {
+            Marshal.ThrowExceptionForHR(Method<VersionGetter>(7)(ptr, out var value));
+            return value;
+        }
+    }
+
+    private static Reference Activate() {
+        const string name="Windows.Management.Deployment.PackageManager";
+        Marshal.ThrowExceptionForHR(WindowsCreateString(name,(uint)name.Length,out var text));
+        try {
+            Marshal.ThrowExceptionForHR(RoActivateInstance(text,out var instance));
+            return new Reference(instance);
+        } finally { WindowsDeleteString(text); }
+    }
+    private static object Project(Reference item) {
+        using var id=item.Child(6); // IPackage.Id
+        using var flags=item.Query(Package2);
+        using var info=item.Query(Package3);
+        using var status=info.Child(6);
+        var version=id.Version();
+        var optional=false;
+        try { using var extra=item.Query(Package4); optional=extra.Flag(7); }
+        catch (InvalidCastException) { } // Older Windows 10 builds have no IPackage4 or optional packages.
+        return new {
+            adapterKind="Msix", scopeId="scope:software.msix.machine", queryContext="MachineAllUsers",
+            packageFamilyName=id.Text(13,256), packageFullName=id.Text(12,512),
+            displayName=id.Text(6,512), publisherId=id.Text(11,256),
+            versionMajor=(int)version.Major, versionMinor=(int)version.Minor,
+            versionBuild=(int)version.Build, versionRevision=(int)version.Revision,
+            architecture=id.Architecture(), isBundle=flags.Flag(11), isFramework=item.Flag(8),
+            isResource=flags.Flag(10), isOptional=optional, statusOk=status.Flag(6)
+        };
+    }
+    public static IEnumerator<object> Open() {
+        uint model=System.Threading.Thread.CurrentThread.GetApartmentState()==System.Threading.ApartmentState.STA ? 0u : 1u;
+        Marshal.ThrowExceptionForHR(RoInitialize(model));
+        try {
+            using var instance=Activate();
+            using var manager=instance.Query(Manager);
+            using var packages=manager.Child(11); // IPackageManager.FindPackages()
+            using var iterator=packages.Child(6); // IIterable<Package>.First()
+            for (bool has=iterator.Flag(7); has; has=iterator.Flag(8)) {
+                object row=null;
+                try {
+                    using var current=iterator.Child(6);
+                    row=Project(current);
+                } catch (Exception ex) when (ex is COMException || ex is InvalidOperationException ||
+                    ex is UnauthorizedAccessException || ex is InvalidCastException) { }
+                yield return row;
+            }
+        } finally { RoUninitialize(); }
+    }
+}
 
 public sealed class WinPCInfoLocalAdministratorsSnapshot
 {
@@ -768,6 +899,63 @@ function Write-Frame {
     $null = $Stream.WriteAsync($lengthBytes, 0, 4, $Token).GetAwaiter().GetResult()
     $null = $Stream.WriteAsync($payload, 0, $payload.Length, $Token).GetAwaiter().GetResult()
     $null = $Stream.FlushAsync($Token).GetAwaiter().GetResult()
+}
+
+function Write-MachineMsixFrames {
+    param($Stream,$Configuration,$Token)
+    $state='Complete'; $reason=''
+    $frames=[Collections.Generic.List[string]]::new()
+    $batch=[Collections.Generic.List[string]]::new()
+    $batchBytes=0; $rowCount=0
+    # One software result allowance. Reserve enough for state, reason and
+    # punctuation. Every frame remains within the existing 16 KiB channel.
+    $remaining=1048576-256
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $iterator=$null
+    try {
+        if ($Configuration.machineMsixScenario -eq 'Denied') { throw [UnauthorizedAccessException]::new() }
+        if ($Configuration.machineMsixScenario -eq 'Live') {
+            if ($Configuration.validationFixture) { throw 'Synthetic fixture cannot access a live provider.' }
+            $iterator=[WinPCInfoMachineMsix]::Open()
+            $scanned=0
+            while ($iterator.MoveNext()) {
+                $Token.ThrowIfCancellationRequested()
+                if (++$scanned -gt 1365) {
+                    $state='Partial'; $reason='SOFTWARE.TOTAL_EVIDENCE_BOUND_EXCEEDED'; break
+                }
+                $row=$iterator.Current
+                if ($null -eq $row -or -not $seen.Add($row.packageFullName)) {
+                    $state='Partial'; $reason='SOFTWARE.PACKAGE_ENTRY_MALFORMED'; continue
+                }
+                $json=ConvertTo-Json -InputObject $row -Depth 3 -Compress
+                $cost=[Text.Encoding]::UTF8.GetByteCount($json)+1
+                if ($cost -gt $remaining -or $cost -gt 12288) {
+                    $state='Partial'; $reason='SOFTWARE.TOTAL_EVIDENCE_BOUND_EXCEEDED'; break
+                }
+                if ($batchBytes+$cost -gt 12288) {
+                    $frames.Add(($batch -join ','));$batch.Clear();$batchBytes=0
+                }
+                $batch.Add($json); $batchBytes+=$cost; $remaining-=$cost; $rowCount++
+            }
+            if ($batch.Count) { $frames.Add(($batch -join ',')) }
+        }
+    } catch [OperationCanceledException] { throw }
+    catch {
+        $frames.Clear(); $rowCount=0
+        if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) {
+            $state='Denied'; $reason='SOFTWARE.ALL_USERS_ACCESS_DENIED'
+        } else { $state='Failed'; $reason='SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED' }
+    } finally { if ($null -ne $iterator) { $iterator.Dispose() } }
+    $header=[ordered]@{
+        kind='MachineMsix'; nonce=$Configuration.nonce; plan=$Configuration.planDigest
+        frameCount=$frames.Count; rowCount=$rowCount; state=$state; reasonCode=$reason
+    } | ConvertTo-Json -Compress
+    Write-Frame $Stream $header $Configuration.maximumBytes $Token
+    for ($i=0; $i -lt $frames.Count; $i++) {
+        $json='{"nonce":"'+$Configuration.nonce+'","plan":"'+$Configuration.planDigest+
+            '","index":'+$i+',"rows":['+$frames[$i]+']}'
+        Write-Frame $Stream $json $Configuration.maximumBytes $Token
+    }
 }
 
 function New-EmptyFirmwareResult {
@@ -2515,10 +2703,10 @@ try {
         $initiatingSid=$root.GetProperty('initiatingSid').GetString()
         $allowed = @(
             'observe-firmware-tpm', 'observe-local-administrators',
-            'observe-effective-policy'
+            'observe-effective-policy', 'observe-msix-all-users'
         )
         $operations = @($root.GetProperty('operations').EnumerateArray())
-        if ($operations.Count -ne 3) { throw 'The privileged operation set is incomplete.' }
+        if ($operations.Count -ne 4) { throw 'The privileged operation set is incomplete.' }
         for ($index = 0; $index -lt $operations.Count; $index++) {
             $operation = $operations[$index]
             $operationNames = @($operation.EnumerateObject() | ForEach-Object Name)
@@ -2576,7 +2764,7 @@ try {
         phaseId = $phaseId
         operations = @(
             'observe-firmware-tpm', 'observe-local-administrators',
-            'observe-effective-policy'
+            'observe-effective-policy', 'observe-msix-all-users'
         ) | ForEach-Object { [ordered]@{ operationId = $_; state = 'Completed'; phaseId = $phaseId } }
     }
     if ([string]$configuration.firmwareScenario -ne 'None') {
@@ -2602,6 +2790,9 @@ try {
         $result = Limit-WdacResultFrame -Body $resultBody -MaximumBytes $maximumBytes
     }
     Write-Frame -Stream $pipe -Json $result -MaximumBytes $maximumBytes -Token $tokenSource.Token
+    if ($configuration.machineMsixScenario -ne 'None') {
+        Write-MachineMsixFrames -Stream $pipe -Configuration $configuration -Token $tokenSource.Token
+    }
     if ($configuration.systemEnabled) {
         Invoke-SystemActivationWorker -Stream $pipe -Configuration $configuration -InitiatingSid $initiatingSid -Token $tokenSource.Token
     }
@@ -3103,6 +3294,44 @@ function Write-BoundedCollectionChannelFrame {
     $null = $Stream.FlushAsync($CancellationToken).GetAwaiter().GetResult()
 }
 
+function Read-PrivilegedMachineMsix {
+    param($Stream,[string]$Nonce,[string]$PlanDigest,[Threading.CancellationToken]$Token)
+    $header=Read-BoundedCollectionChannelFrame $Stream 16384 $Token | ConvertFrom-Json -Depth 3 -DateKind String
+    if ((@($header.PSObject.Properties.Name | Sort-Object) -join '|') -cne 'frameCount|kind|nonce|plan|reasonCode|rowCount|state' -or
+        $header.kind -isnot [string] -or $header.kind -cne 'MachineMsix' -or
+        $header.nonce -isnot [string] -or $header.nonce -cne $Nonce -or
+        $header.plan -isnot [string] -or $header.plan -cne $PlanDigest -or
+        $header.rowCount -isnot [long] -or $header.rowCount -lt 0 -or $header.rowCount -gt 1365 -or
+        $header.frameCount -isnot [long] -or $header.frameCount -lt 0 -or
+        $header.frameCount -gt 172 -or $header.frameCount -gt $header.rowCount) {
+        throw 'Invalid machine package header.'
+    }
+    # No empty batches. Two successive batches require over 12 KiB of
+    # source rows, so a 1 MiB projection can use at most 172 frames.
+    $rows=[Collections.Generic.List[object]]::new()
+    $remaining=1048576 + 172 * 256
+    for ($i=0; $i -lt $header.frameCount; $i++) {
+        $raw=Read-BoundedCollectionChannelFrame $Stream 16384 $Token
+        $remaining-=[Text.Encoding]::UTF8.GetByteCount($raw)
+        if ($remaining -lt 0) { throw 'Machine package transfer exceeded its byte bound.' }
+        $batch=$raw | ConvertFrom-Json -Depth 5 -DateKind String
+        if ((@($batch.PSObject.Properties.Name | Sort-Object) -join '|') -cne 'index|nonce|plan|rows' -or
+            $batch.nonce -isnot [string] -or $batch.nonce -cne $Nonce -or
+            $batch.plan -isnot [string] -or $batch.plan -cne $PlanDigest -or
+            $batch.index -isnot [long] -or $batch.index -ne $i -or
+            $batch.rows -isnot [array] -or !$batch.rows.Count -or
+            $rows.Count+$batch.rows.Count -gt $header.rowCount) {
+            throw 'Invalid machine package batch.'
+        }
+        $rows.AddRange([object[]]$batch.rows)
+    }
+    $payload=[pscustomobject][ordered]@{state=$header.state; reasonCode=$header.reasonCode; adapterRows=$rows.ToArray()}
+    if ($rows.Count -ne $header.rowCount -or -not (Test-SoftwareInventoryMachinePayload -Payload $payload)) {
+        throw 'Invalid administrator package evidence.'
+    }
+    $payload
+}
+
 function Test-PrivilegedCollectionPlan {
     param(
         [Parameter(Mandatory)] $PreparationPlan,
@@ -3158,7 +3387,8 @@ function New-PrivilegedCollectionResult {
         [Parameter()] [bool] $ExecutionStarted = $false,
         [Parameter()] $PrivateFirmwareCollectorResult,
         [Parameter()] $PrivateAdministratorCollectorResult,
-        [Parameter()] $PrivateEffectivePolicyCollectorResult
+        [Parameter()] $PrivateEffectivePolicyCollectorResult,
+        [Parameter()] $PrivateMachineMsixCollectorResult
     )
 
     $coverageState = switch ($State) {
@@ -3202,7 +3432,8 @@ function New-PrivilegedCollectionResult {
             peerArtifactVerified = $ChannelVerified
             assessmentEvidenceCrossed = $null -ne $PrivateFirmwareCollectorResult -or
                 $null -ne $PrivateAdministratorCollectorResult -or
-                $null -ne $PrivateEffectivePolicyCollectorResult
+                $null -ne $PrivateEffectivePolicyCollectorResult -or
+                $null -ne $PrivateMachineMsixCollectorResult
         }
         standardUserWorkMayContinue = $State -in @('Completed', 'Unavailable')
         cleanup = [pscustomobject][ordered]@{
@@ -3242,6 +3473,9 @@ function New-PrivilegedCollectionResult {
         # Only the orchestrator receives this closed private handoff; the public
         # phase record above contains no identity, link, SID, or setting value.
         $result.PrivateEffectivePolicyCollectorResult = $PrivateEffectivePolicyCollectorResult
+    }
+    if ($State -eq 'Completed' -and $ChannelVerified -and $CleanupVerified -and $null -ne $PrivateMachineMsixCollectorResult) {
+        $result.PrivateMachineMsixCollectorResult = $PrivateMachineMsixCollectorResult
     }
     [pscustomobject]$result
 }
@@ -3335,6 +3569,8 @@ function Invoke-PrivilegedCollectionPlan {
             'AppLockerChannelIncomplete','VirtualMachineSecurity'
         )]
         [string] $EffectivePolicyScenario = 'None',
+        [Parameter()] [ValidateSet('None','Live','Empty','Denied')]
+        [string] $MachineMsixScenario = 'None',
         [Parameter()] [System.Threading.CancellationToken] $CancellationToken =
             [System.Threading.CancellationToken]::None
     )
@@ -3354,10 +3590,11 @@ function Invoke-PrivilegedCollectionPlan {
     if (($ValidationScenario -eq 'Live' -and (
             $FirmwareScenario -notin @('None','Live') -or
             $AdministratorScenario -notin @('None','Live') -or
+            $MachineMsixScenario -notin @('None','Live') -or
             $EffectivePolicyScenario -notin @('None','Live'))) -or
         ($ValidationScenario -ne 'Live' -and (
             $FirmwareScenario -eq 'Live' -or $AdministratorScenario -eq 'Live' -or
-            $EffectivePolicyScenario -eq 'Live'))) {
+            $MachineMsixScenario -eq 'Live' -or $EffectivePolicyScenario -eq 'Live'))) {
         throw 'Live and synthetic privileged collection boundaries cannot be mixed.'
     }
     $resultContext = @{
@@ -3478,13 +3715,13 @@ function Invoke-PrivilegedCollectionPlan {
             [int]$systemPolicy.deadlines.terminationVerificationMilliseconds +
             [int]$policy.deadlines.terminationVerificationMilliseconds
     }
-    # At most two completed operations can extend the administrator phase.
+    # Each completed operation can extend the administrator phase once.
     $milestones = @(
         if ($FirmwareScenario -ne 'None') { 1 }
         if ($AdministratorScenario -ne 'None') { 2 }
     )
     # Startup and the verified hello each have one finite allowance.
-    $phaseMaximumMilliseconds = 2 * $connectMilliseconds + (1 + $milestones.Count) * $operationMilliseconds + $systemMilliseconds
+    $phaseMaximumMilliseconds = 2 * $connectMilliseconds + (1 + $milestones.Count + [int]($MachineMsixScenario -ne 'None')) * $operationMilliseconds + $systemMilliseconds
     $transportVariable = Get-Variable -Name StatusDeskTransport -Scope Script -ErrorAction SilentlyContinue
     $progressState = if ($null -ne $transportVariable) { $transportVariable.Value.State } else { $null }
     $workerStep = 'WorkerLaunch'
@@ -3501,6 +3738,7 @@ function Invoke-PrivilegedCollectionPlan {
     $privateFirmwareCollectorResult = $null
     $privateAdministratorCollectorResult = $null
     $privateEffectivePolicyCollectorResult = $null
+    $privateMachineMsixCollectorResult = $null
     $privateSystemResult = $null
     try {
         $failureStage = 'CREATE_JOB'
@@ -3535,6 +3773,7 @@ function Invoke-PrivilegedCollectionPlan {
             firmwareScenario = $FirmwareScenario
             administratorScenario = $AdministratorScenario
             effectivePolicyScenario = $EffectivePolicyScenario
+            machineMsixScenario = $MachineMsixScenario
             jobName = $jobName
             systemEnabled = $null -ne $SystemPlanResult
             systemPlanDigest = if ($null -ne $SystemPlanResult) { [string]$SystemPlanResult.Digest } else { '' }
@@ -3752,10 +3991,10 @@ finally { $pipe.Dispose() }
             $workerResult.contractVersion -ne '1.0.0' -or
             $workerResult.nonce -ne $nonce -or $workerResult.planDigest -ne $PlanDigest -or
             $workerResult.phaseId -cne $execution.phaseId -or
-            @($workerResult.operations).Count -ne 3) {
+            @($workerResult.operations).Count -ne 4) {
             throw 'The privilege worker result failed its closed schema.'
         }
-        for ($index = 0; $index -lt 3; $index++) {
+        for ($index = 0; $index -lt 4; $index++) {
             $operation = $workerResult.operations[$index]
             if (-not (Test-PrivilegedCollectionOperationResult -Operation $operation `
                 -ExpectedOperationId $policy.operations[$index].operationId `
@@ -3881,6 +4120,17 @@ finally { $pipe.Dispose() }
                 payload=$payloadCopy
             }
         }
+        if ($MachineMsixScenario -ne 'None') {
+            # A verified PlanResult is the final pre-inventory milestone.
+            $deadline.Token.ThrowIfCancellationRequested()
+            $deadline.CancelAfter($operationMilliseconds)
+            if ($null -ne $progressState) {
+                $progressState.ConsoleMilestone = 1 + [int]$progressState['ConsoleMilestone']
+            }
+            $failureStage='READ_MACHINE_MSIX'
+            $privateMachineMsixCollectorResult=Read-PrivilegedMachineMsix -Stream $server -Nonce $nonce `
+                -PlanDigest $PlanDigest -Token $deadline.Token
+        }
         $channelVerified = $true
         $state = 'Completed'
         $reasonCode = 'PRIVILEGE.COMPLETED'
@@ -3998,7 +4248,8 @@ finally { $pipe.Dispose() }
         -ValidationScenario $ValidationScenario `
         -PrivateFirmwareCollectorResult $privateFirmwareCollectorResult `
         -PrivateAdministratorCollectorResult $privateAdministratorCollectorResult `
-        -PrivateEffectivePolicyCollectorResult $privateEffectivePolicyCollectorResult
+        -PrivateEffectivePolicyCollectorResult $privateEffectivePolicyCollectorResult `
+        -PrivateMachineMsixCollectorResult $privateMachineMsixCollectorResult
     if ($null -ne $privateSystemResult) { $phaseResult|Add-Member -NotePropertyName PrivateSystemResult -NotePropertyValue $privateSystemResult }
     $phaseResult
 }

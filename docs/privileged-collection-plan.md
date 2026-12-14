@@ -1,10 +1,12 @@
 # Privileged Collection Plan
 
-WIN-PCInfo has a narrow Privileged Collection Plan runner that executes the three Administrator operations already shown in the approved Preparation Summary as one contiguous Privileged Collection Phase. The plan is immutable and run-bound. Its original no-evidence tracer remains the default validation operation. Requested firmware, direct-administrator, and Effective Policy slices may return only their exact private release projections; the runner is not a general assessment-evidence channel and cannot make Preview/Supported claims. Certificate Trust is deliberately outside this worker because its selected stores are observed read-only in the standard-user phase.
+WIN-PCInfo has a narrow Privileged Collection Plan runner that executes the four Administrator operations already shown in the approved Preparation Summary as one contiguous Privileged Collection Phase. The plan is immutable and run-bound. Its original no-evidence tracer remains the default validation operation. Requested firmware, direct-administrator, Effective Policy and machine MSIX slices may return only their exact private release projections; the runner is not a general assessment-evidence channel and cannot make Preview/Supported claims. Certificate Trust is deliberately outside this worker because its selected stores are observed read-only in the standard-user phase.
 
 The prepared LocalSystem operation is not added to this administrator worker. It is reduced again into a separate [SYSTEM Collection Sub-plan](system-collection-sub-plan.md), because Administrator and LocalSystem are different Windows trust contexts. The administrator worker carries only the frozen operations, including the direct local-administrator SID projection, and cannot become a SYSTEM command channel.
 
 The generated application exposes the same contract through hidden synthetic validation fixtures and integrates the firmware projection through canonical validation, reporting, and packaging. A local development build is unsigned and therefore fails Preparation integrity before ordinary collection. These limitations prevent repository validation from becoming an accidental product-completion claim.
+
+The optional all-users MSIX result follows the verified policy frame in the same authenticated channel. Each batch carries the plan digest, nonce and sequence number. The coordinator checks the complete transfer and accepts only package metadata in the machine scope. The operation never reads a different user's profile or requests a second elevation.
 
 ## What happens at elevation
 
@@ -12,15 +14,15 @@ Preparation remains in the standard-user coordinator. It owns consent, the Asses
 
 After approval:
 
-1. The coordinator verifies the full Preparation Plan digest and extracts exactly three `Administrator` operations. A mismatch stops before UAC.
+1. The coordinator verifies the full Preparation Plan digest and extracts exactly four `Administrator` operations. A mismatch stops before UAC.
 2. If the coordinator already has an eligible Administrator token, it launches the worker directly and requests no elevation.
 3. Otherwise it uses Windows `runas` once. There is no retry and no second product prompt.
 4. Before launch, the coordinator creates and retains a protected kill-on-close Windows Job Object. The elevated worker joins that exact object before connecting or receiving the plan.
 5. Both processes verify the other process and PowerShell artifact through the connected named-pipe handle.
-6. The worker validates the nonce, plan digest, exact ordered operation IDs, and closed parameters. It runs all three in one phase and returns operation status plus only the specifically requested release-shaped firmware, direct-administrator, or Effective Policy projection.
+6. The worker validates the nonce, plan digest, exact ordered operation IDs, and closed parameters. It runs the requested checks in one phase and returns operation status plus only the specifically requested release-shaped firmware, direct-administrator, or Effective Policy projection.
 7. Both processes close the one-use pipe. The coordinator queries its Job Object until the complete owned tree is empty, then closes the handle and permits standard-user work to continue.
 
-If the operator denies UAC, all three privileged operations become explicitly `Unavailable` with `PRIVILEGE.ELEVATION_DENIED`. Safe standard-user work continues and WIN-PCInfo never asks again.
+If the operator denies UAC, all four privileged operations become explicitly `Unavailable` with `PRIVILEGE.ELEVATION_DENIED`. Safe standard-user work continues and WIN-PCInfo never asks again.
 
 ## Why an alternate administrator does not become the assessed user
 
@@ -48,14 +50,14 @@ Coordinator to worker:
 - protocol version;
 - random run nonce;
 - approved Preparation Plan digest; and
-- the three release-owned operation IDs, each with a closed empty typed parameter object.
+- the four release-owned operation IDs, each with a closed empty typed parameter object.
 
 Worker to coordinator:
 
 - protocol version and the same nonce/digest;
 - sanitized peer/artifact proof; and
 - status for each operation in one phase; and
-- only for requested approved operations, the bounded firmware, direct-administrator, or Effective Policy projection with stable source states.
+- only for requested approved operations, the bounded firmware, direct-administrator, Effective Policy or machine MSIX projection with stable source states.
 
 No arbitrary Assessment Record, user identity fact, package-protector fact, raw error, path, credential, secret, hardware/policy identifier, script text, or command text can cross the pipe. Private projections are Restricted Diagnostic Evidence until the standard-user coordinator validates and reprojects them into the canonical contract; public progress and terminal records omit them. The reviewed worker is compressed into a fixed inline PowerShell argument in memory, without a writable script path or shell intermediary.
 

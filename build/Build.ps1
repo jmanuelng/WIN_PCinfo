@@ -466,7 +466,17 @@ foreach ($capability in @($capabilityLedger.capabilities)) { $capabilitiesById[[
 if (@($releaseEnabledIds | Where-Object { -not $capabilitiesById.ContainsKey([string] $_) }).Count -gt 0) {
     throw 'The release definition refers to an unknown capability.'
 }
-$operationCapabilityIds = @($preparationPlan.operations.capabilityId)
+# Software inventory spans two identities. Only this exact machine operation
+# may share CAP-0009 with the primary standard-user collection.
+$machineOperations = @($preparationPlan.operations | Where-Object operationId -eq 'observe-msix-all-users')
+if ($machineOperations.Count -ne 1 -or $machineOperations[0].capabilityId -cne 'CAP-0009' -or
+    $machineOperations[0].context -cne 'Administrator' -or $machineOperations[0].network -cne 'None' -or
+    $machineOperations[0].kind -cne 'Collection' -or $machineOperations[0].phase -cne 'PrivilegedCollection' -or
+    @($preparationPlan.operations | Where-Object {
+        $_.operationId -ceq 'observe-installed-software' -and $_.capabilityId -ceq 'CAP-0009' -and
+        $_.context -ceq 'StandardUser' -and $_.network -ceq 'None'
+    }).Count -ne 1) { throw 'Unexpected software registration operation.' }
+$operationCapabilityIds = @($preparationPlan.operations | Where-Object operationId -ne 'observe-msix-all-users' | ForEach-Object capabilityId)
 if ($operationCapabilityIds.Count -ne $releaseEnabledIds.Count -or
     @($operationCapabilityIds | Sort-Object -Unique).Count -ne $releaseEnabledIds.Count -or
     @($releaseEnabledIds | Where-Object { $_ -notin $operationCapabilityIds }).Count -gt 0) {

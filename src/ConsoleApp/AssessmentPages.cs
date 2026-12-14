@@ -97,11 +97,20 @@ public partial class MainWindow
             IsChecked = !localOnly, FontWeight = FontWeights.SemiBold, VerticalContentAlignment = VerticalAlignment.Center,
             Content = Label(T("Check Microsoft connectivity", "Probar conectividad de Microsoft"), 15, Ink, true)
         }, "Connectivity", T("Check Microsoft connectivity", "Probar conectividad de Microsoft"));
+        var discoveryLabel = T("Allow Windows to discover the proxy (WPAD)", "Permitir que Windows detecte el proxy (WPAD)");
+        var discovery = Identify(new CheckBox {
+            IsChecked = windowsDiscovery && !localOnly, VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 10, 0, 0), Content = Label(discoveryLabel, 14, Ink, true)
+        }, "WindowsDiscovery", discoveryLabel);
+        discovery.Checked += (_, _) => windowsDiscovery = !localOnly;
+        discovery.Unchecked += (_, _) => windowsDiscovery = false;
         var hint = Label("", 14, Muted);
         hint.Margin = new Thickness(0, 5, 0, 0);
         void RefreshChoice()
         {
             localOnly = network.IsChecked != true;
+            if (localOnly || engine.IsDemo) discovery.IsChecked = windowsDiscovery = false;
+            discovery.Visibility = localOnly || engine.IsDemo ? Visibility.Collapsed : Visibility.Visible;
             hint.Text = localOnly
                 ? T("Local Only. No assessment network requests.", "Solo local. Sin solicitudes de red de evaluación.")
                 : T("Turn off for Local Only.", "Desactiva para usar Solo local.");
@@ -109,7 +118,7 @@ public partial class MainWindow
         RefreshChoice();
         network.Checked += (_, _) => { RefreshChoice(); BuildSession(); };
         network.Unchecked += (_, _) => { RefreshChoice(); BuildSession(); };
-        PageContent.Children.Add(Frame(new StackPanel { Children = { network, hint } }, Pale, 15));
+        PageContent.Children.Add(Frame(new StackPanel { Children = { network, hint, discovery } }, Pale, 15));
 
         if (engine.IsDemo)
         {
@@ -177,6 +186,10 @@ public partial class MainWindow
                 "Sin solicitudes de red de evaluación. No se probará el acceso a los servicios de Microsoft.")
             : (engine.IsDemo ? T("Simulated only. ", "Solo simulación. ") : "") +
               DescribeServices());
+        if (!localOnly && windowsDiscovery)
+            Detail("wifi", T("Windows proxy discovery", "Detección del proxy de Windows"),
+                T("On a trusted network, Windows may use DHCP and DNS, retrieve a proxy script and evaluate it for the listed addresses. The network chooses the script server and proxy. No automatic sign-in. If discovery fails, HTTP is skipped.",
+                  "En una red de confianza, Windows puede usar DHCP y DNS, descargar un script de proxy y evaluarlo para las direcciones indicadas. La red elige el servidor y el proxy. Sin inicio de sesión automático. Si falla la detección, se omite HTTP."));
         if (elevatedLaunch)
         {
             Detail("warning", T("Already running as administrator", "La aplicación ya se ejecuta como administrador"),
@@ -189,8 +202,8 @@ public partial class MainWindow
                 ? demoDenied ? T("Simulated as declined. The report will show gaps in protected checks.",
                     "Se simula el rechazo. El informe mostrará las pruebas protegidas pendientes.")
                 : T("Simulated as granted. Windows won’t request permission.", "Se simula el permiso concedido. Windows no solicitará permisos.")
-                : T("Windows may request permission. Declining skips privileged checks. A SYSTEM check can detect the MDM provider.",
-                    "Windows puede solicitar permiso. Si lo rechazas se omiten pruebas privilegiadas. Una prueba de SYSTEM puede detectar el proveedor MDM."));
+                : T("Windows may request permission to check security and MSIX apps for all users. Declining limits coverage. SYSTEM checks the MDM provider.",
+                    "Windows puede solicitar permiso para revisar la seguridad y las aplicaciones MSIX de todos los usuarios. Rechazarlo limita la cobertura. SYSTEM revisa el proveedor MDM."));
         }
         Detail("lock", T("Encrypted for your Windows account", "Cifrado para tu cuenta de Windows"), ReportLocale + " · HTML + JSON\n" + folder);
         Actions.Children.Add(ActionButton("Back", T("Back", "Atrás"), () => Go(Page.Options)));

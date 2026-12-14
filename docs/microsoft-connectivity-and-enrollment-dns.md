@@ -47,7 +47,13 @@ TLS inspection has four deliberately narrow outcomes:
 
 ## Privacy and safety boundary
 
-The collector uses in-process .NET APIs and reads only bounded current-user static proxy settings. It uses either an explicit credential-free proxy or an explicit direct handler; PAC and WPAD fail closed as unavailable because they could contact an undeclared destination. It sends no credential, tenant identifier, cookie, collected evidence, or request body; follows no redirect; downloads no certificate-chain material; performs no packet capture; and changes no adapter, resolver, route, proxy, firewall, certificate store, trust setting, enrollment state, or other device configuration. Each release-owned phase and rule has a finite operation ID, input/output bound, and deadline.
+Preparation only reads local settings. Local Only makes no assessment requests, including discovery. The static proxy parser never evaluates a script. It accepts a confirmed direct route or an explicit credential-free proxy. Missing, contradictory or malformed settings leave HTTP untested.
+
+Console B offers a separate Windows proxy discovery choice, off by default. Enable it only on a trusted network. Review discloses that Windows may use DHCP and DNS to find a network-selected configuration server, retrieve a proxy script and resolve a route for each catalog URL. The frozen plan includes the Windows-WPAD request only with this approval. Explicit PAC URLs and mixed automatic and manual settings remain unsupported.
+
+After approval, WinHTTP can resolve each automatically configured destination once as the standard user, with automatic logon disabled. Each lookup has a 20-second limit inside the existing collector deadline. Only an explicit direct result or a supported first HTTP proxy can proceed. Failure, timeout, cancellation or changed context prevents the send. The app never retries a failed proxy with a direct connection. Service attempt counts cover DNS, TCP, TLS and HTTP. They exclude the traffic Windows generates to resolve names and proxy routes.
+
+The service probe sends no credentials, tenant identifiers, cookies, evidence or request body. It follows no redirects, downloads no certificate-chain material, performs no packet capture and changes no device configuration.
 
 Failed, blocked, redirected, or timed-out endpoint attempts are evidence gaps, not a reason to discard other successful scopes. The app still validates the canonical record, creates the beginner report, protects and reopens the package, and returns `CompletedWithGaps` where appropriate. Cleanup uncertainty takes precedence over a normal diagnostic result.
 

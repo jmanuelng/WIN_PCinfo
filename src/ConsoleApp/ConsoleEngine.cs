@@ -68,7 +68,8 @@ public sealed class ConsoleEngine
         Setup = files.Setup;
     }
 
-    public void Start(bool localOnly, string language, string folder, bool demoDenied) => Begin(null, localOnly, language, folder, demoDenied);
+    public void Start(bool localOnly, string language, string folder, bool demoDenied, bool windowsDiscovery = false) =>
+        Begin(null, localOnly, language, folder, demoDenied, windowsDiscovery: windowsDiscovery);
     public void Open(string package) => Begin(package, true, "en", Path.GetDirectoryName(package) ?? "");
     internal void Inspect() => Begin(null, true, "en", DefaultFolder, inspection: "Inspect");
     internal void Recover(bool finish, string binding) => Begin(null, true, "en", DefaultFolder,
@@ -107,7 +108,7 @@ public sealed class ConsoleEngine
     }
 
     private async void Begin(string? package, bool local, string language, string folder, bool demoDenied = false,
-        string inspection = "", string binding = "")
+        string inspection = "", string binding = "", bool windowsDiscovery = false)
     {
         if (busy) return;
         busy = true;
@@ -119,7 +120,7 @@ public sealed class ConsoleEngine
         {
             if (Blocker != "") result = new("Failed", Blocker);
             else if (!inspecting && !CheckFolder(folder, package)) result = new("Failed", opening ? "Open" : "Folder");
-            else result = await ExecuteAsync(package, local, language, folder, demoDenied, inspection, binding);
+            else result = await ExecuteAsync(package, local, language, folder, demoDenied, inspection, binding, windowsDiscovery);
         }
         catch (Exception)
         {
@@ -173,7 +174,7 @@ public sealed class ConsoleEngine
     }
 
     private async Task<EngineUpdate> ExecuteAsync(string? package, bool local, string language, string folder, bool demoDenied,
-        string inspection, string binding)
+        string inspection, string binding, bool windowsDiscovery)
     {
         using var files = new EngineFiles();
         var reason = await Task.Run(files.Verify);
@@ -211,6 +212,8 @@ public sealed class ConsoleEngine
         else if (!inspecting) foreach (var arg in new[] { "-Folder", folder, "-Language", language,
             "-Network", local ? "LocalOnly" : "MicrosoftConnectivityEnabled" }) start.ArgumentList.Add(arg);
 
+        if (windowsDiscovery && !local && !IsDemo && !inspecting && package == null)
+            start.ArgumentList.Add("-WindowsDiscovery");
         process = Process.Start(start) ?? throw new InvalidOperationException();
         var errorTask = process.StandardError.ReadToEndAsync();
         if (inspecting)

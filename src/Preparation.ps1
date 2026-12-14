@@ -238,10 +238,15 @@ function New-PreparationPlan {
     # enabled state names protocol classes and purposes; it does not authorize
     # arbitrary internet access, authenticated tenant access, or Azure control-
     # plane activity. Local Only therefore materializes as a literal empty list.
+    $discovery=$Request.networkBehavior -ceq 'MicrosoftConnectivityEnabled' -and $null -ne $ConnectivityContext -and
+        $ConnectivityContext.PSObject.Properties['windowsDiscovery'] -and $ConnectivityContext.windowsDiscovery -eq $true
     $networkRequests = if ($Request.networkBehavior -eq 'MicrosoftConnectivityEnabled') {
         @(
             [pscustomobject][ordered]@{ protocol = 'DNS'; purpose = 'Resolve release-bound Microsoft service endpoints' }
             [pscustomobject][ordered]@{ protocol = 'TCP-TLS-HTTP'; purpose = 'Measure unauthenticated Microsoft service reachability' }
+            if($discovery){
+                [pscustomobject][ordered]@{protocol='Windows-WPAD';purpose='Windows DHCP and DNS discovery, network-selected proxy script and proxy for approved service addresses, without automatic logon'}
+            }
         )
     }
     else { @() }
@@ -342,7 +347,7 @@ function New-PreparationPlan {
                 if($null -eq $ConnectivityContext){$ConnectivityContext=Get-MicrosoftConnectivityExecutionContext -Policy $Definition.microsoftConnectivity -Synthetic}
                 [pscustomobject][ordered]@{
                     resolver='ActiveWindowsResolver'
-                    proxy='FrozenCurrentUserStaticProxyOrDirect'
+                    proxy=if($discovery){'FrozenCurrentUserWithWindowsDiscovery'}else{'FrozenCurrentUserStaticProxyOrDirect'}
                     snapshotDigest=Get-MicrosoftConnectivityContextDigest $ConnectivityContext
                     changeBehavior='StopNewRequests'
                 }
@@ -527,6 +532,10 @@ function Invoke-PreparationGate {
     if($null -ne $connectivityContext){
         # A private per-preparation nonce prevents the published digest from
         # becoming a stable resolver/proxy identifier across assessment runs.
+        if(!$validationFixture -and $ValidationContext.PSObject.Properties['ConsoleProxyDiscovery'] -and
+            $ValidationContext.ConsoleProxyDiscovery -is [bool] -and $ValidationContext.ConsoleProxyDiscovery){
+            $connectivityContext|Add-Member NoteProperty windowsDiscovery $true
+        }
         $connectivityContext|Add-Member NoteProperty consentNonce ([Guid]::NewGuid().ToString('N'))
     }
     $planResult = New-PreparationPlan -Request $Request -Definition $definitionResult.Definition `

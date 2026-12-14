@@ -602,6 +602,82 @@ function ConvertTo-SoftwareInventoryAttemptPayload {
     }
 }
 
+function Test-SoftwareInventoryMachinePayload {
+    param([AllowNull()] $Payload)
+    # The approved administrator worker can only return structured package
+    # identities from FindPackages(). Never accept a user query or extra fields.
+    try {
+        if (-not (Test-SoftwareInventoryObjectShape $Payload @('state','reasonCode','adapterRows')) -or
+            $Payload.state -isnot [string] -or $Payload.reasonCode -isnot [string] -or
+            $Payload.adapterRows -isnot [array] -or $Payload.adapterRows.Count -gt 1365) { return $false }
+        switch -CaseSensitive ($Payload.state) {
+            'Complete' { if ($Payload.reasonCode.Length) { return $false } }
+            'Partial' {
+                if ($Payload.reasonCode -cnotin 'SOFTWARE.PACKAGE_ENTRY_MALFORMED','SOFTWARE.TOTAL_EVIDENCE_BOUND_EXCEEDED') { return $false }
+            }
+            'Denied' { return $Payload.reasonCode -ceq 'SOFTWARE.ALL_USERS_ACCESS_DENIED' -and $Payload.adapterRows.Count -eq 0 }
+            'Failed' { return $Payload.reasonCode -ceq 'SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED' -and $Payload.adapterRows.Count -eq 0 }
+            default { return $false }
+        }
+        $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($row in $Payload.adapterRows) {
+            if ($row.adapterKind -isnot [string] -or $row.adapterKind -cne 'Msix' -or
+                $row.scopeId -isnot [string] -or $row.scopeId -cne 'scope:software.msix.machine' -or
+                $row.queryContext -isnot [string] -or $row.queryContext -cne 'MachineAllUsers' -or
+                $row.architecture -isnot [string] -or
+                $row.architecture -notin 'X86','X64','Arm','Arm64','Neutral','Unknown','X86OnArm64','Arm32OnArm64') { return $false }
+            $entry=ConvertFrom-SoftwareInventoryAdapterRow -Row $row
+            if (-not $names.Add($entry.packageFullName)) { return $false }
+        }
+        $wire=ConvertTo-Json -InputObject $Payload -Depth 5 -Compress
+        return [Text.Encoding]::UTF8.GetByteCount($wire) -le 1048576
+    }
+    catch { return $false }
+}
+
+function Merge-SoftwareInventoryMachineResult {
+    param(
+        [Parameter(Mandatory)] $CollectorResult,
+        [Parameter(Mandatory)] [AllowNull()] $MachineResult,
+        [Parameter(Mandatory)] $Policy,
+        [Parameter(Mandatory)] [DateTimeOffset] $StartedAt,
+        [Parameter(Mandatory)] [DateTimeOffset] $CompletedAt
+    )
+    # Unsuccessful administrator queries leave the normal user read intact.
+    # Only replace one machine scope, never an Assessment User registration.
+    if ($null -eq $MachineResult -or -not $CollectorResult.cleanupVerified -or
+        -not $CollectorResult.payload.assessmentUserContextVerified -or
+        -not (Test-SoftwareInventoryMachinePayload $MachineResult) -or
+        $MachineResult.state -notin 'Complete','Partial') { return $CollectorResult }
+    $id='scope:software.msix.machine'
+    $combined=$CollectorResult.payload.PSObject.Copy()
+    $combined.scopeStates=@(foreach ($scope in $combined.scopeStates) {
+        if ($scope.scopeId -eq $id) {
+            New-SoftwareInventoryScopeState $id $MachineResult.state $MachineResult.reasonCode
+        } else { $scope }
+    })
+    # Keep existing rows first so the shared evidence limit can only truncate
+    # the appended machine query, never any independently admitted user row.
+    $combined.entries=@(
+        foreach ($entry in $combined.entries) { if ($entry.scopeId -ne $id) { $entry } }
+        foreach ($row in $MachineResult.adapterRows) { ConvertFrom-SoftwareInventoryAdapterRow $row }
+    )
+    $projected=ConvertTo-SoftwareInventoryAttemptPayload $combined $Policy
+    if (-not (Test-SoftwareInventoryCollectorPayload $projected $Policy)) {
+        throw 'The combined Software Inventory result violated its contract.'
+    }
+    $result=$CollectorResult.PSObject.Copy()
+    $result.payload=$projected
+    $result | Add-Member NoteProperty machineEnvelope ([pscustomobject]@{
+        startedAt=$StartedAt.ToString('o');completedAt=$CompletedAt.ToString('o')
+        executionContext=if($result.validationFixture){'Synthetic'}else{'Administrator'}
+    })
+    $hasGaps=@($projected.scopeStates | Where-Object state -ne Complete).Count -gt 0
+    $result.state=if($hasGaps){'CompletedWithGaps'}else{'Completed'}
+    $result.reasonCode=if($hasGaps){'SOFTWARE.COLLECTION_GAPS'}else{'SOFTWARE.COLLECTION_COMPLETED'}
+    $result
+}
+
 function Test-SoftwareInventorySid {
     param([Parameter(Mandatory)] [AllowNull()] [AllowEmptyString()] [string] $Value)
     try {
@@ -872,13 +948,17 @@ try{
     Add-PackageRows ($manager.FindPackagesForUser('')) 'scope:software.msix.assessment-user' 'AssessmentUser'
 }catch{$state=Failure-State $_.Exception;Set-Scope $scopes 'scope:software.msix.assessment-user' $state 'SOFTWARE.PACKAGE_USER_SOURCE_FAILED'}
 if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 7 }
-try{
-    $manager=[Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
-    Add-PackageRows ($manager.FindPackages()) 'scope:software.msix.machine' 'MachineAllUsers'
-}catch{
-    $state=Failure-State $_.Exception
-    $reason=if($state -eq 'Denied'){'SOFTWARE.ALL_USERS_ACCESS_DENIED'}else{'SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED'}
-    Set-Scope $scopes 'scope:software.msix.machine' $state $reason
+if ($env:WINPCINFO_SOFTWARE_MACHINE_COLLECTED -eq '1') {
+    Set-Scope $scopes 'scope:software.msix.machine' 'NotAttempted' 'SOFTWARE.PRIVILEGED_RESULT_PENDING'
+} else {
+    try{
+        $manager=[Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
+        Add-PackageRows ($manager.FindPackages()) 'scope:software.msix.machine' 'MachineAllUsers'
+    }catch{
+        $state=Failure-State $_.Exception
+        $reason=if($state -eq 'Denied'){'SOFTWARE.ALL_USERS_ACCESS_DENIED'}else{'SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED'}
+        Set-Scope $scopes 'scope:software.msix.machine' $state $reason
+    }
 }
 if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 8 }
 
@@ -908,7 +988,7 @@ function ConvertTo-SoftwareInventoryEncodedCommand {
 }
 
 function Invoke-BoundedSoftwareInventorySnapshot {
-    param([Parameter(Mandatory)] $Policy, [Parameter(Mandatory)] [string] $AssessmentUserSid)
+    param([Parameter(Mandatory)] $Policy, [Parameter(Mandatory)] [string] $AssessmentUserSid, [switch] $MachineMsixCollected)
     # The release-owned source is compressed into the command line so no writable
     # script path exists between validation and launch. NativeRunner starts only
     # the active host inside a Job Object, bounds output and time, and must prove
@@ -929,6 +1009,7 @@ function Invoke-BoundedSoftwareInventorySnapshot {
         [StringComparer]::OrdinalIgnoreCase
     )
     $environment['SystemRoot'] = $windowsDirectory
+    $environment['WINPCINFO_SOFTWARE_MACHINE_COLLECTED'] = if ($MachineMsixCollected) {'1'} else {'0'}
     $environment['WINPCINFO_SOFTWARE_ASSESSMENT_SID'] = $AssessmentUserSid
     $environment['WINPCINFO_SOFTWARE_RESULT_BYTES'] = [string]$collector.resultMaximumUtf8Bytes
     $environment['WINPCINFO_SOFTWARE_PROJECTED_BYTES'] = [string]$collector.projectedMaximumBytes
@@ -1018,6 +1099,7 @@ function Invoke-SoftwareInventoryCollection {
         [Parameter(Mandatory)] $Policy,
         [Parameter()] [string] $ValidationScenario,
         [Parameter()] [switch] $Live,
+        [Parameter()] [switch] $MachineMsixCollected,
         [Parameter()] [string] $AssessmentUserSid,
         [Parameter()] [ValidateSet('LocalSystem','Administrator','DifferentStandardUser')] [string] $ProcessContextOverride
     )
@@ -1063,7 +1145,7 @@ function Invoke-SoftwareInventoryCollection {
             }
             else {
                 $snapshot = Invoke-BoundedSoftwareInventorySnapshot `
-                    -Policy $Policy -AssessmentUserSid $AssessmentUserSid
+                    -Policy $Policy -AssessmentUserSid $AssessmentUserSid -MachineMsixCollected:$MachineMsixCollected
                 $completed = $snapshot.completedAt
                 if ($snapshot.succeeded) {
                     $raw = ConvertFrom-SoftwareInventoryAdapterPayload `
@@ -1137,6 +1219,9 @@ function Add-SoftwareInventoryEvidenceRecord {
     $collectedAt=[string]$CollectorResult.envelope.completedAt;$context=[string]$CollectorResult.envelope.executionContext
     $observations=[Collections.Generic.List[object]]::new();$provenance=[Collections.Generic.List[object]]::new()
     $subjects=[Collections.Generic.List[object]]::new();$envelopeSubjects=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $hasMachineEnvelope=$null -ne $CollectorResult.PSObject.Properties['machineEnvelope']
+    $machineSubjects=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $null=$machineSubjects.Add('subject:device:primary')
     $null=$envelopeSubjects.Add('subject:device:primary');$null=$envelopeSubjects.Add('subject:assessment-user:primary')
     $scopeObservationIds=@{};foreach($scope in $Policy.scopes){$scopeObservationIds[[string]$scope.scopeId]=[Collections.Generic.List[string]]::new()}
     $scopeStateById=@{};foreach($state in $payload.scopeStates){$scopeStateById[[string]$state.scopeId]=[string]$state.state}
@@ -1148,8 +1233,13 @@ function Add-SoftwareInventoryEvidenceRecord {
         if($ValueState -eq 'ObservedValue'){$entry.value=$Value}
         $observations.Add([pscustomobject]$entry)
         $sourceId=[string]$scopeById[$ScopeId].sourceId
-        $provenance.Add([pscustomobject][ordered]@{provenanceId=$provenanceId;fieldId=$FieldId;subjectId=$SubjectId;sourceId=$sourceId;collectorId=[string]$collector.collectorId;collectorVersion=[string]$collector.collectorVersion;executionContext=$context;collectedAt=$collectedAt;sourceLocale=[string]$payload.sourceLocale})
-        $scopeObservationIds[$ScopeId].Add($observationId);$null=$envelopeSubjects.Add($SubjectId)
+        $origin=$CollectorResult.envelope
+        if ($hasMachineEnvelope -and $ScopeId -eq 'scope:software.msix.machine') {
+            $origin=$CollectorResult.machineEnvelope
+            $null=$machineSubjects.Add($SubjectId)
+        } else { $null=$envelopeSubjects.Add($SubjectId) }
+        $provenance.Add([pscustomobject][ordered]@{provenanceId=$provenanceId;fieldId=$FieldId;subjectId=$SubjectId;sourceId=$sourceId;collectorId=[string]$collector.collectorId;collectorVersion=[string]$collector.collectorVersion;executionContext=[string]$origin.executionContext;collectedAt=[string]$origin.completedAt;sourceLocale=[string]$payload.sourceLocale})
+        $scopeObservationIds[$ScopeId].Add($observationId)
     }
     function Add-SoftwareValue {
         param([string]$ScopeId,[string]$Suffix,[string]$FieldId,[string]$SubjectId,$Value)
@@ -1198,7 +1288,38 @@ function Add-SoftwareInventoryEvidenceRecord {
     $Record.subjects=@($Record.subjects)+@($subjects);$Record.observations=@($Record.observations)+@($observations)
     $Record.provenance=@($Record.provenance)+@($provenance);$Record.coverage=@($Record.coverage)+@($coverage)
     $Record.diagnostics=@($Record.diagnostics)+@($diagnostics)
-    $Record.collectorResults=@($Record.collectorResults)+[pscustomobject][ordered]@{envelopeId="envelope:software-inventory:$runId";collectorId=[string]$collector.collectorId;collectorVersion=[string]$collector.collectorVersion;operationId=[string]$collector.operationId;intendedScopeIds=@($Policy.scopes.scopeId);subjectIds=@($envelopeSubjects);startedAt=[string]$CollectorResult.envelope.startedAt;completedAt=$collectedAt;executionContext=$context;attempts=1;observationIds=@($observations|ForEach-Object observationId);coverageIds=@($coverage|ForEach-Object coverageId);diagnosticIds=@($diagnostics|ForEach-Object diagnosticId)}
+    # Record distinct execution, timing and ownership for the machine query.
+    # The seven standard reads retain the initiating account's context.
+    $standardScopes=@($Policy.scopes.scopeId)
+    $standardCoverage=@($coverage)
+    $standardObservationIds=@($observations | ForEach-Object observationId)
+    $standardDiagnosticIds=@($diagnostics | ForEach-Object diagnosticId)
+    if ($hasMachineEnvelope) {
+        $machineScope='scope:software.msix.machine'
+        $admin=$CollectorResult.machineEnvelope
+        $machineCoverage=$coverage | Where-Object scopeId -eq $machineScope
+        $standardScopes=@($standardScopes | Where-Object { $_ -ne $machineScope })
+        $standardCoverage=@($coverage | Where-Object scopeId -ne $machineScope)
+        $standardObservationIds=@($standardCoverage | ForEach-Object { $_.observationIds })
+        $standardDiagnosticIds=@($standardCoverage | ForEach-Object { $_.diagnosticIds })
+        $Record.collectorResults+= [pscustomobject][ordered]@{
+            envelopeId="envelope:software-msix-machine:$runId"
+            collectorId=[string]$collector.collectorId;collectorVersion=[string]$collector.collectorVersion
+            operationId='observe-msix-all-users';intendedScopeIds=@($machineScope)
+            subjectIds=@($machineSubjects);startedAt=$admin.startedAt;completedAt=$admin.completedAt
+            executionContext=$admin.executionContext;attempts=1
+            observationIds=@($machineCoverage.observationIds);coverageIds=@($machineCoverage.coverageId)
+            diagnosticIds=@($machineCoverage.diagnosticIds)
+        }
+    }
+    $Record.collectorResults+= [pscustomobject][ordered]@{
+        envelopeId="envelope:software-inventory:$runId"
+        collectorId=[string]$collector.collectorId;collectorVersion=[string]$collector.collectorVersion
+        operationId=[string]$collector.operationId;intendedScopeIds=$standardScopes
+        subjectIds=@($envelopeSubjects);startedAt=[string]$CollectorResult.envelope.startedAt;completedAt=$collectedAt
+        executionContext=$context;attempts=1;observationIds=$standardObservationIds
+        coverageIds=@($standardCoverage | ForEach-Object coverageId);diagnosticIds=$standardDiagnosticIds
+    }
     $Record.run.evidenceProfileId=[string]$Policy.evidenceProfileId
     $Record.run.outcome=if(@($Record.coverage|Where-Object state -ne Complete).Count -eq 0){'Completed'}else{'CompletedWithGaps'}
     $Record

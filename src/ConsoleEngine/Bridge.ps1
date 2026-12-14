@@ -10,6 +10,7 @@ param(
     [ValidateSet('LocalOnly','MicrosoftConnectivityEnabled')] [string] $Network = 'LocalOnly',
     [ValidateSet('en','es')] [string] $Language = 'en',
     [switch] $Demo,
+    [switch] $WindowsDiscovery,
     [switch] $DemoDenied
 )
 Set-StrictMode -Version Latest
@@ -373,14 +374,18 @@ function Confirm-ConsolePlan($Summary, [string]$Destination) {
         $plan.output.recipientProfile.mode -cne 'None' -or $plan.cleanup.staleRunRecovery.requested -or
         $plan.network.authenticatedCloudCollection -or $plan.network.automaticTelemetry) { return $false }
     if ($Network -ceq 'LocalOnly') {
+        if ($WindowsDiscovery) { return $false }
         return (@($plan.network.plannedRequests).Count -eq 0 -and $null -eq $plan.network.context)
     }
+    $mode=if($WindowsDiscovery){'FrozenCurrentUserWithWindowsDiscovery'}else{'FrozenCurrentUserStaticProxyOrDirect'}
+    $protocols=if($WindowsDiscovery){'DNS|TCP-TLS-HTTP|Windows-WPAD'}else{'DNS|TCP-TLS-HTTP'}
+    if ($plan.network.context.proxy -cne $mode) { return $false }
     # Re-read the independent, digest-checked definition shown by Console B.
     # An altered service, route, method, bound or version requires a new plan.
     $catalog = Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand (Get-Command ConvertFrom-Json -CommandType Cmdlet)
     ($plan.microsoftConnectivity | ConvertTo-Json -Compress -Depth 30) -ceq
         ($catalog | ConvertTo-Json -Compress -Depth 30) -and
-        (@($plan.network.plannedRequests.protocol) -join '|') -ceq 'DNS|TCP-TLS-HTTP'
+        (@($plan.network.plannedRequests.protocol) -join '|') -ceq $protocols
 }
 
 function Invoke-ConsoleRun {
@@ -400,7 +405,7 @@ function Invoke-ConsoleRun {
         $launch.ConsoleReportLanguage = $Language
     }
     else {
-        $context = @{ IsFixture=$false; ConsoleReportLanguage=$Language }
+        $context = @{ IsFixture=$false; ConsoleReportLanguage=$Language; ConsoleProxyDiscovery=[bool]$WindowsDiscovery }
         foreach ($name in @('Preparation','Contract','Run','PrivilegedCollection','SystemCollection',
             'EvidenceWorkspace','ProtectedPackage','RecipientSharing','DeviceReadiness','IdentityEnrollment',
             'AdministratorExposure','EffectivePolicy','ResourceDependencies','NetworkTopology',
