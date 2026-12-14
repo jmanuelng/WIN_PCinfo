@@ -1,0 +1,51 @@
+name: Product feedback
+description: Tell us what helped, what was confusing or what you wanted to see.
+title: "[Feedback] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public, including its title.** Use fictional examples and plain text only.
+        Leave out real reports, screenshots, logs, packages, paths, personal details, device and tenant identifiers, credentials, keys and certificates.
+        For a possible vulnerability or data exposure, stop here and [read the security policy](https://github.com/jmanuelng/WIN_PCinfo/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: WIN-PCInfo version and language
+      placeholder: V2 demo.1, English
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where were you?
+      options:
+        - Download or setup
+        - Choices and consent
+        - Assessment progress or cancellation
+        - Results or reopening a package
+        - HTML report or consultant view
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: experience
+    attributes:
+      label: What stood out?
+      description: What were you trying to do? Tell us what worked well or where you got stuck.
+      placeholder: I found the application list quickly but had trouble understanding why one check was incomplete.
+    validations:
+      required: true
+  - type: textarea
+    id: improvement
+    attributes:
+      label: What would you change first?
+      description: Was a fact missing or hard to find? What decision would it help you make?
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I checked the title and text for private information and included no attachments.
+          required: true

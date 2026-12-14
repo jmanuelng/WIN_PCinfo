@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security or privacy concern
+    url: https://github.com/jmanuelng/WIN_PCinfo/blob/main/SECURITY.md
+    about: Read the private reporting instructions before sharing any details.
+  - name: Community conduct
+    url: https://github.com/jmanuelng/WIN_PCinfo/blob/main/CODE_OF_CONDUCT.md
+    about: Find out how to report a concern without describing it publicly.

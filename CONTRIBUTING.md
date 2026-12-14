@@ -1,30 +1,46 @@
-# Contributing
+# Contributing to WIN-PCInfo
 
-Contributions are welcome when they preserve the public privacy boundary and the implemented safety contracts.
+An easy first contribution is to [try the demo](https://github.com/jmanuelng/WIN_PCinfo/releases) and tell us which fact you needed before a device reset and where you expected to find it.
 
-## Rules
+## Share feedback
 
-- The repository is MIT licensed, as stated in [README.md](README.md#license).
-- Commits should follow the Developer Certificate of Origin (DCO).
-- Do not commit Assessment Records, Protected Evidence Packages, Recipient Profiles, fingerprints, Terraform state, rendered Terraform values, Azure identifiers, credentials, or other Restricted Diagnostic Evidence.
-- Offline Azure validation admission is documented in [docs/azure-validation-admission.md](docs/azure-validation-admission.md). Use only a marked private workspace outside this repository. The gate does not contact Azure and does not deliver `CAP-0028`.
-- One fresh Azure validation round is documented in [docs/azure-validation-round.md](docs/azure-validation-round.md). Use only a marked private workspace. The controller admits at most four clients, rejects a fifth, and recovers from cancellation or host loss. Live Azure stays `NotStarted` without the approved managed identity and without acquired pinned tooling. Completing a controller tracer does not deliver `CAP-0028`.
-- Automated release gates are documented in [docs/release-gates.md](docs/release-gates.md). Use only synthetic, identifier-free evidence packs. The gate cannot waive missing evidence and does not deliver `CAP-0030`.
-- Exact Preview-candidate qualification is documented in [docs/preview-qualification.md](docs/preview-qualification.md). Use only a marked private workspace and a synthetic request. Completing that workflow does not deliver `CAP-0027` or create a Preview or Supported claim.
-- Preview publication is documented in [docs/preview-publication.md](docs/preview-publication.md). Use only a marked private workspace and a synthetic request. Completing that workflow does not deliver `CAP-0026`, create a live GitHub release, or create a Preview or Supported claim. Silent replacement of a published tag is forbidden.
-- Do not add floating dependencies or install tools on an assessed device.
-- Public documentation must stay beginner-friendly and must not claim deferred behavior as implemented.
+[Search existing issues](https://github.com/jmanuelng/WIN_PCinfo/issues) first. Add new details to a matching issue or choose a form.
 
-## How to propose a change
+| If you want to… | Start here |
+| --- | --- |
+| Describe something that failed | [Report a bug](https://github.com/jmanuelng/WIN_PCinfo/issues/new?template=bug.yml) |
+| Suggest a new capability | [Request a feature](https://github.com/jmanuelng/WIN_PCinfo/issues/new?template=feature.yml) |
+| Tell us what helped or confused you | [Give product feedback](https://github.com/jmanuelng/WIN_PCinfo/issues/new?template=feedback.yml) |
+| Report a vulnerability or data exposure | [Read the security policy](SECURITY.md) |
 
-1. Open a public issue for a defect or improvement that can be discussed without private evidence.
-2. Keep pull requests narrow and include tests for the observable seam you change.
-3. Run `pwsh -NoLogo -NoProfile -File ./tests/Run-Tests.ps1` before you ask for review.
+**Issues, comments, pull requests and commit history are public.** Use fictional examples. Never attach real reports, screenshots, logs, assessment records, `.winpcinfo` packages, recipient profiles or infrastructure state. Omit personal details, paths, device and tenant identifiers, network addresses, keys, credentials and certificates.
 
-Security-sensitive reports use [SECURITY.md](SECURITY.md), not this public channel.
+For example, “In the English demo, clearing the search in Applications left the list empty” gives us a starting point without exposing a real PC.
+
+## Submit a change
+
+1. Read the [code of conduct](https://github.com/jmanuelng/WIN_PCinfo/blob/main/CODE_OF_CONDUCT.md). Discuss substantial changes in an issue first. Small corrections can go straight to a pull request.
+2. [Fork](https://docs.github.com/en/get-started/quickstart/fork-a-repo) and clone the repository. Start a short-lived branch from the latest `main`. Keep each change focused. Include a regression test for changed behavior and pin any new dependencies.
+3. [Configure Git signing](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits). Use `git commit -S -s -m "Describe the change"` to sign the commit and add a [Developer Certificate of Origin](https://developercertificate.org/) sign-off.
+4. Push to your fork and open a draft pull request against `main`. Link the issue when applicable, describe the user impact and list the checks you ran. A clear title becomes useful history after a squash merge.
+
+## Test locally
+
+Use a separate Windows x64 development PC with the [demo prerequisites](https://github.com/jmanuelng/WIN_PCinfo#try-a-fictional-pc). Building the app also requires the .NET 10 SDK. Run the relevant commands from the repository root.
+
+| Check | PowerShell 7 command |
+| --- | --- |
+| Documentation and links | `pwsh -NoProfile -File ./tests/GuidedRunwayDocumentation.Tests.ps1` |
+| Report behavior | `pwsh -NoProfile -File ./tests/ConsoleReport.Tests.ps1` |
+| Synthetic demo | `./build/BuildConsole.ps1 -Mode Evaluation` |
+| Full Windows suite | `pwsh -NoLogo -NoProfile -File ./tests/Run-Tests.ps1` |
+
+For documentation edits, check the changed links and run the documentation test. For implementation changes, run the full suite before requesting review. See the [demo walkthrough](https://github.com/jmanuelng/WIN_PCinfo/blob/main/docs/validation/issue-216-console-evaluation.md) for synthetic testing. Keep raw output local. If blocked, leave the PR in draft and describe the gap.
+
+Do not collect live data, change Windows trust, sign application builds, provision cloud resources or publish releases as part of a contribution. Stop if a test requests unexpected access.
 
 ## Governance
 
-The project is maintainer led. Required checks apply to maintainer and community changes. Maintenance is best effort. There is no SLA, response deadline, or support contract.
+The maintainer reviews changes under the [MIT license](https://github.com/jmanuelng/WIN_PCinfo/blob/main/LICENSE). Maintenance is best effort. Resolve review conversations before merging. Maintainers and agents use the same pull request process. Delete merged branches in your fork.
 
-The in-product Help and About workflows expose these routes only when someone opens them. Assessment runs do not prompt for contributions or feedback.
+Automated checks do not establish product acceptance. [Release gates](docs/release-gates.md), [qualification](docs/preview-qualification.md) and [publication](docs/preview-publication.md) are separate maintainer responsibilities. Never replace a published tag.

@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest a capability that would help you make a decision or complete a task.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public, including its title.** Use fictional examples and plain text only.
+        Leave out real reports, screenshots, logs, packages, paths, personal details, device and tenant identifiers, credentials, keys and certificates.
+        For a possible vulnerability or data exposure, stop here and [read the security policy](https://github.com/jmanuelng/WIN_PCinfo/blob/main/SECURITY.md).
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to do?
+      description: Describe the situation and what gets in the way today.
+      placeholder: Before a device reset, I need to tell which applications might require manual reinstallation.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: What decision or task would become easier? Give one example we could test.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: How might it work?
+      description: Share an idea or a workaround if you have one.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I checked the title and text for private information and included no attachments.
+          required: true
