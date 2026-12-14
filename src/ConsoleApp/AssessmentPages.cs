@@ -38,6 +38,9 @@ public partial class MainWindow
         TitleAndLead(T("Assessment overview", "Resumen de la evaluación"), engine.IsDemo
             ? T("Try the full workflow with a fictional PC. You can create and reopen an encrypted sample report.",
                 "Prueba el proceso con un equipo ficticio. Puedes crear y volver a abrir un informe de ejemplo cifrado.")
+            : engine.IsLocalOnlyPilot
+            ? T("This pilot reads real data on this PC. Only your Windows account can reopen the result here. Keep the report private.",
+                "Este piloto lee datos reales del equipo. Solo tu cuenta de Windows podrá volver a abrir el resultado aquí. Mantén el informe en privado.")
             : T("See what’s on this PC and create a private report for your IT team. Review the plan before anything starts.",
                 "Conoce este equipo y crea un informe privado para TI. Revisa el plan antes de iniciar."));
         if (elevatedLaunch)
@@ -94,6 +97,7 @@ public partial class MainWindow
                 "Se incluyen todas las categorías locales. A continuación revisarás el plan."));
         var network = Identify(new CheckBox
         {
+            IsEnabled = !engine.IsLocalOnlyPilot,
             IsChecked = !localOnly, FontWeight = FontWeights.SemiBold, VerticalContentAlignment = VerticalAlignment.Center,
             Content = Label(T("Check Microsoft connectivity", "Probar conectividad de Microsoft"), 15, Ink, true)
         }, "Connectivity", T("Check Microsoft connectivity", "Probar conectividad de Microsoft"));
@@ -108,10 +112,13 @@ public partial class MainWindow
         hint.Margin = new Thickness(0, 5, 0, 0);
         void RefreshChoice()
         {
-            localOnly = network.IsChecked != true;
+            localOnly = engine.IsLocalOnlyPilot || network.IsChecked != true;
             if (localOnly || engine.IsDemo) discovery.IsChecked = windowsDiscovery = false;
             discovery.Visibility = localOnly || engine.IsDemo ? Visibility.Collapsed : Visibility.Visible;
-            hint.Text = localOnly
+            hint.Text = engine.IsLocalOnlyPilot
+                ? T("Local Only is fixed for this pilot. No assessment network requests.",
+                    "El piloto solo permite el modo Solo local. Sin solicitudes de red de evaluación.")
+                : localOnly
                 ? T("Local Only. No assessment network requests.", "Solo local. Sin solicitudes de red de evaluación.")
                 : T("Turn off for Local Only.", "Desactiva para usar Solo local.");
         }

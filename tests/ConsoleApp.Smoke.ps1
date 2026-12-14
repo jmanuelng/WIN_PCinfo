@@ -5,6 +5,7 @@ param(
     [switch]$StopEarly,
     [switch]$DemoDenied,
     [switch]$ServiceReview,
+    [switch]$LocalOnlyPilot,
     [switch]$TimeoutReview,
     [switch]$ExpectUnsigned,
     [switch]$ExpectTampered
@@ -235,10 +236,45 @@ try {
         'PASS: timeout and connectivity recovery require a fresh Local Only review and approval.'
         return
     }
+    if ($engine.IsLocalOnlyPilot -ne [bool]$LocalOnlyPilot -or ($LocalOnlyPilot -and $ServiceReview)) {
+        throw 'Unexpected pilot mode or incompatible service review.'
+    }
+    if ($LocalOnlyPilot) {
+        # Refuse both ways to opt into assessment traffic, even outside the UI.
+        $probe=[WinPCInfo.ConsoleEngine]::new()
+        $refusals=[Collections.Generic.List[object]]::new()
+        $probe.add_Updated([Action[WinPCInfo.EngineUpdate]]{param($item) $refusals.Add($item)})
+        foreach ($discovery in @($false,$true)) {
+            $refusals.Clear()
+            $probe.Start($discovery,'en',$folder,$false,$discovery)
+            if ($refusals.Count -ne 1 -or $refusals[0].Kind -ne 'Failed' -or $refusals[0].Message -cne 'LocalOnlyPilot') {
+                throw 'Host accepted a prohibited connection choice.'
+            }
+            $networkArgs=if ($discovery) { @('-Network','LocalOnly','-WindowsDiscovery') }
+                         else { @('-Network','MicrosoftConnectivityEnabled') }
+            # An inert path and digest prevent any collection if the guard regresses.
+            $rejection=& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $App 'engine/Bridge.ps1') `
+                -Action Run -Application 'missing.ps1' -ApplicationSha256 ('0'*64) @networkArgs
+            $code=$LASTEXITCODE
+            $result=$rejection|ConvertFrom-Json
+            if ($code -ne 1 -or $result.kind -ne 'Failed' -or $result.message -cne 'LocalOnlyPilot') {
+                throw 'The packaged bridge did not reject a prohibited connection choice before engine startup.'
+            }
+        }
+        'PASS: pilot host and bridge refused connectivity and proxy discovery.'
+    }
+    function Assert-NetworkChoice {
+        $choice=$window.FindName('Connectivity')
+        if (!$choice -or $choice.IsChecked -ne (!$LocalOnlyPilot) -or $choice.IsEnabled -ne (!$LocalOnlyPilot)) {
+            throw 'Incorrect default or editable pilot network choice.'
+        }
+        if ($LocalOnlyPilot -and $window.FindName('WindowsDiscovery').IsVisible) { throw 'Pilot offered proxy discovery.' }
+    }
     Save-ConsoleScreen 'Welcome'
     Click-ConsoleButton GetStarted
+    Assert-NetworkChoice
     Click-ConsoleButton Continue
-    Assert-ReviewDestinations $true
+    Assert-ReviewDestinations (!$LocalOnlyPilot)
     Save-ConsoleScreen 'ConnectivityConsent'
     Click-ConsoleButton Decline
     if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Decline permitted engine activity.' }
@@ -246,7 +282,7 @@ try {
     Assert-ExitButton
     Click-ConsoleButton Restart
     Click-ConsoleButton GetStarted
-    if (-not $window.FindName('Connectivity').IsChecked) { throw 'Incorrect default network choice.' }
+    Assert-NetworkChoice
     $window.FindName('Connectivity').IsChecked = [bool]$ServiceReview
     $window.FindName('ReportLanguage').SelectedIndex = [int][bool]$Spanish
     if ($DemoDenied) { $window.FindName('DemoDenied').IsChecked = $true }

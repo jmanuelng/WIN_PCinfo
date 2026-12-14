@@ -2,7 +2,8 @@
 param(
     [ValidateSet('Evaluation', 'Unsigned', 'Private')] [string] $Mode = 'Evaluation',
     [string] $SigningThumbprint,
-    [switch] $Offline
+    [switch] $Offline,
+    [switch] $LocalOnlyPilot
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -72,14 +73,18 @@ if ($Mode -eq 'Evaluation') {
 foreach ($file in $bridgeFiles) {
     Copy-Item -LiteralPath (Join-Path $repo "src/ConsoleEngine/$file") -Destination $engine
 }
-if ($Mode -eq 'Private') {
+if ($Mode -eq 'Private' -or $LocalOnlyPilot) {
     $bridge = Join-Path $engine 'Bridge.ps1'
     $source = [IO.File]::ReadAllText($bridge)
     $marker = '# __PRIVATE_CONSOLE_GUARD__'
     if (!$source.Contains($marker)) { throw 'Missing private bridge guard.' }
-    $source = $source.Replace($marker, 'if ($Demo -or $DemoDenied) { throw ''Synthetic mode is unavailable.'' }')
+    $guards = @(
+        if ($Mode -eq 'Private') { 'if ($Demo -or $DemoDenied) { throw ''Synthetic mode is unavailable.'' }' }
+        if ($LocalOnlyPilot) { 'if ($Network -cne ''LocalOnly'' -or $WindowsDiscovery) { $failure = ''LocalOnlyPilot''; throw ''Local Only required.'' }' }
+    )
+    $source = $source.Replace($marker, ($guards -join "`n    "))
     [IO.File]::WriteAllText($bridge,$source,[Text.UTF8Encoding]::new($true))
-    Set-PrivateConsoleSignature $bridge $signer
+    if ($Mode -eq 'Private') { Set-PrivateConsoleSignature $bridge $signer }
 }
 $entries = @(Get-ChildItem -LiteralPath $engine -File -Recurse | Sort-Object FullName | ForEach-Object {
     [ordered]@{Path=[IO.Path]::GetRelativePath($engine,$_.FullName); Hash=(Get-FileHash -LiteralPath $_.FullName).Hash}
@@ -97,7 +102,8 @@ $publisherHash = if ($Mode -eq 'Private') { $signer.GetCertHashString('SHA256') 
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
-$buildArgs = @('--artifacts-path',(Join-Path $work 'obj'),('-p:Evaluation=' + ($Mode -eq 'Evaluation')))
+$buildArgs = @('--artifacts-path',(Join-Path $work 'obj'),('-p:Evaluation=' + ($Mode -eq 'Evaluation')),
+    ('-p:LocalOnlyPilot=' + $LocalOnlyPilot.IsPresent))
 $restoreArgs = if ($Offline) {
     $source = [IO.Directory]::CreateDirectory((Join-Path $work 'empty-feed'))
     @('--source',$source.FullName)
@@ -140,7 +146,7 @@ if ($Mode -eq 'Private') {
     if ($LASTEXITCODE -ne 0 -or $verify[-1].reasonCode -cne 'PACKAGE.VERIFIED') { throw 'Signed archive verification failed.' }
 }
 [pscustomobject][ordered]@{
-    Mode=$Mode; Executable=$exe; Archive=$zip; ArchiveSha256=(Get-FileHash $zip).Hash
+    Mode=$Mode; LocalOnlyPilot=$LocalOnlyPilot.IsPresent; Executable=$exe; Archive=$zip; ArchiveSha256=(Get-FileHash $zip).Hash
     UnsignedApplicationSha256=$build.sha256
     ApplicationSha256=(Get-FileHash -LiteralPath $candidate).Hash.ToLowerInvariant(); InventorySha256=(Get-FileHash $inventory).Hash
 }

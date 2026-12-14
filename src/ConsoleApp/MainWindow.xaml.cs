@@ -50,6 +50,7 @@ public partial class MainWindow : Window
     public MainWindow(ConsoleEngine engine)
     {
         this.engine = engine;
+        localOnly = engine.IsLocalOnlyPilot;
         using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
         elevatedLaunch = !engine.IsDemo && new System.Security.Principal.WindowsPrincipal(identity)
             .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
@@ -157,7 +158,8 @@ public partial class MainWindow : Window
     {
         failure = package = inventoryStatus = "";
         gaps = partialResult = viewed = existing = false;
-        localOnly = windowsDiscovery = demoDenied = false;
+        localOnly = engine.IsLocalOnlyPilot;
+        windowsDiscovery = demoDenied = false;
         reportSpanish = spanish;
         folder = engine.DefaultFolder;
         Go(Page.Welcome);
