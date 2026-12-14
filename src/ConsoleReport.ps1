@@ -2,7 +2,7 @@
 # available offline. All evidence enters text nodes through HTML encoding.
 # No record data, dynamic selectors or script URLs enter the program below.
 function Get-ConsoleReportScript {
-    param([switch]$Prior)
+    param([switch]$Prior, [switch]$InlineInventory)
     $program = @'
 (() => {
   'use strict';
@@ -151,12 +151,30 @@ document.getElementById('all').addEventListener('click',()=>{
 },true);
 '@
     }
+    if (!$Prior -and !$InlineInventory) {
+        # Move the same complete table for printing. Preserve filters, sorting,
+        # handlers and the screen position even if the dialog is cancelled.
+        $program += @'
+(() => {
+  const slot = document.getElementById('inventorySlot');
+  if (!slot) return;
+  const list = document.getElementById('registrations');
+  const appendix = document.getElementById('appAppendix');
+  window.addEventListener('beforeprint', () => {
+    if (!document.body.matches('.summary,.evidence')) appendix.append(list);
+  });
+  window.addEventListener('afterprint', () => {
+    if (list.parentNode === appendix) slot.append(list);
+  });
+})();
+'@
+    }
     '<script>' + $program.Replace("`r`n","`n") + '</script>'
 }
 
 function Get-ConsoleReportPolicy {
-    param([switch]$Prior)
-    $tag = Get-ConsoleReportScript -Prior:$Prior
+    param([switch]$Prior, [switch]$InlineInventory)
+    $tag = Get-ConsoleReportScript -Prior:$Prior -InlineInventory:$InlineInventory
     $source = $tag.Substring(8,$tag.Length-17)
     $hash = [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
     '<meta http-equiv="Content-Security-Policy" content="default-src ''none''; base-uri ''none''; form-action ''none''; style-src ''unsafe-inline''; script-src ''sha256-' + $hash + '''">'
@@ -165,8 +183,9 @@ function Get-ConsoleReportPolicy {
 function Test-ConsoleReportInteraction {
     param([string]$Html)
     $prior = $Html.Contains((Get-ConsoleReportScript -Prior))
-    $tag = Get-ConsoleReportScript -Prior:$prior
-    $policy = Get-ConsoleReportPolicy -Prior:$prior
+    $inline = $Html.Contains((Get-ConsoleReportScript -InlineInventory))
+    $tag = Get-ConsoleReportScript -Prior:$prior -InlineInventory:$inline
+    $policy = Get-ConsoleReportPolicy -Prior:$prior -InlineInventory:$inline
     # Check actual tag attributes, never the escaped evidence text between
     # tags. Diagnostic strings may legitimately contain "src=" or "onerror=".
     if ($Html -match '(?is)<body>.*<style\b') { return $false }
@@ -175,6 +194,36 @@ function Test-ConsoleReportInteraction {
         [regex]::Matches($Html,'(?i)<script\b').Count -eq 1 -and
         [regex]::Matches($Html,'(?i)</script\s*>').Count -eq 1 -and
         $Html -notmatch '(?i)<(?:base|link|object|embed|svg|form)\b|<[^>]*\s(?:http-equiv\s*=\s*["'']?refresh|(?:src|srcset|style)\s*=|href\s*=\s*(?!"#))'
+}
+
+function Restore-ConsoleReportInventoryDefinitions {
+    # Only for the view-only copies passed to the 1.1.1 renderer. The old
+    # digest includes the exact ordered JSON, even for offline assessments.
+    param([Parameter(Mandatory)]$Network, [Parameter(Mandatory)]$Software)
+    foreach ($collector in @($Network.collector, $Software.collector)) {
+        $cleanup = $collector.cleanup
+        $collector.PSObject.Properties.Remove('projectedMaximumBytes')
+        $collector.PSObject.Properties.Remove('cleanup')
+        if ($collector -eq $Network.collector) {
+            $collector | Add-Member NoteProperty resultBoundDerivation ([pscustomobject][ordered]@{
+                maximumAdmittedPayloadUtf8Bytes = 160196
+                fixtureShape = 'EveryClosedCollectionAtEightItemsEveryFreeTextAtItsMaximumUtf8LengthControlCharactersAtSixByteJsonEscapeExpansion'
+                serialization = 'ConvertToJsonCompressDepth10Utf8NoBom'
+                computedWorstCaseUtf8Bytes = 160196
+                ceilingRounding = 'NextPowerOfTwo'
+            })
+            $collector | Add-Member NoteProperty maximumItemsPerScope 8
+        } else {
+            $collector | Add-Member NoteProperty maximumEntriesPerScope 64
+            $collector | Add-Member NoteProperty maximumTotalEntries 128
+        }
+        $collector | Add-Member NoteProperty cleanup $cleanup
+    }
+    $Network.rules[0].maximumInputObservations = 384
+    $Network.rules[1].maximumInputObservations = 64
+    $Software.rules[0].maximumInputObservations = 4096
+    $Software.rules[1].maximumInputObservations = 4096
+    $Software.rules[2].maximumInputObservations = 8192
 }
 
 function Test-ConsoleReportBinding {
@@ -195,6 +244,7 @@ function Test-ConsoleReportBinding {
         $legacy = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.1, English.')
         $inputs = @{
             LegacyCoverageText = $legacy
+            PriorInlineInventory = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.4, English.')
             PriorEvidenceLabels = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.3, English.')
             PriorPrintLayout = $text.Contains('<summary>Report derivation</summary><p>Original; renderer assessment-report/1.1.2, English.')
             FirmwarePolicy = Get-FirmwareReadinessPolicy -ConvertFromJsonCommand $convert
@@ -226,6 +276,11 @@ function Test-ConsoleReportBinding {
         foreach ($target in $previous.endpoints) {
             foreach ($key in 'serviceGroup','purpose','purposeEs') { $target.PSObject.Properties.Remove($key) }
         }
+        $expected = New-DeviceReadinessReportBytes -Record $Record -ConsoleReportLanguage $Language @inputs
+        try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
+        finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
+
+        Restore-ConsoleReportInventoryDefinitions -Network $inputs.NetworkTopologyPolicy -Software $inputs.SoftwareInventoryPolicy
         $expected = New-DeviceReadinessReportBytes -Record $Record -ConsoleReportLanguage $Language @inputs
         try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
         finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
@@ -392,9 +447,11 @@ article summary .badge{margin-right:.5rem}
 }
 function New-ConsoleReportHtml {
     param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')][string]$Language,$ServicePolicy,
-        [switch]$LegacyCoverageText,[switch]$PriorPrintLayout,[switch]$PriorEvidenceLabels)
+        [switch]$LegacyCoverageText,[switch]$PriorPrintLayout,[switch]$PriorEvidenceLabels,[switch]$PriorInlineInventory)
     $prior = $LegacyCoverageText -or $PriorPrintLayout
     $clarify = !$prior -and !$PriorEvidenceLabels
+    $decisionLayout = $clarify -and !$PriorInlineInventory
+    $decisionFields = @{}
 
     function Label([string]$English,[string]$Spanish) {
         if ($Language -eq 'es') { $Spanish } else { $English }
@@ -406,6 +463,12 @@ function New-ConsoleReportHtml {
     $origins = @{}
     foreach ($source in $Record.provenance) { $origins[$source.provenanceId] = $source }
     foreach ($item in $Record.observations) {
+        if ($decisionLayout -and $item.fieldId -match '^field:(device|policy|certificate|resource\.printer)\.') {
+            if (!$decisionFields.ContainsKey($item.fieldId)) {
+                $decisionFields[$item.fieldId] = [Collections.Generic.List[object]]::new()
+            }
+            $decisionFields[$item.fieldId].Add($item)
+        }
         if ($item.valueState -eq 'ObservedAbsent') { $absentFields[$item.fieldId] = $true }
         if ($item.fieldId -eq 'field:network.adapter.interface-index' -and $item.valueState -eq 'SourceReportedUnknown') { $unindexed++ }
         if ($item.valueState -ne 'ObservedValue') { continue }
@@ -785,6 +848,100 @@ function New-ConsoleReportHtml {
     $certificateSummary = if (!$panels[8].count -and $panels[8].gaps -gt 0) {
         Label 'Certificate inventory unavailable' 'Inventario de certificados no disponible'
     } else { (Label "Observed certificate matches · $certs" "Coincidencias de certificados observadas · $certs") }
+    # Only summarize recorded fields. Count repeated values in record order,
+    # keep each firewall profile separate and retain negative Boolean values.
+    function DecisionValue([string]$Field, [string]$Subject, [switch]$Tally) {
+        $id = 'field:' + $Field
+        $counts = [ordered]@{}
+        foreach ($item in $decisionFields[$id]) {
+            if ($Subject -and $item.subjectId -cne $Subject) { continue }
+            $value = if ($item.valueState -eq 'ObservedValue') {
+                if ($item.value -is [bool]) {
+                    if ($item.value) { Label 'Yes' 'Sí' } else { Label 'No' 'No' }
+                } else { ShowValue ([string]$item.value) }
+            } elseif ($item.valueState -eq 'ObservedAbsent') {
+                # Per-purpose certificate absence is covered in the checks.
+                if ($Field.StartsWith('certificate.')) { continue }
+                $absent
+            } else { $unknown }
+            $counts[$value] = 1 + [int]$counts[$value]
+        }
+        if (!$counts.Count) { return $unknown }
+        $parts = foreach ($key in $counts.Keys) {
+            if ($key -eq $absent -or $key -eq $unknown) { $key }
+            elseif ($Tally -or $counts.Count -gt 1) { "$key × $($counts[$key])" } else { $key }
+        }
+        $parts -join ', '
+    }
+    function DecisionRow([string]$Title, [string[]]$Values) {
+        '<tr><th scope="row">' + $Title + '</th><td>' + ($Values -join ' &nbsp;·&nbsp; ') + '</td></tr>'
+    }
+    function DecisionBrief {
+        $lines = @(
+            DecisionRow (Label 'Provisioning' 'Aprovisionamiento') @(
+                "Firmware · $(DecisionValue device.firmware.type)"
+                "Secure Boot · $(DecisionValue device.secure-boot.enabled)"
+                "$(Label 'TPM present' 'TPM presente') · $(DecisionValue device.tpm.present)"
+                "$(Label 'TPM enabled' 'TPM habilitado') · $(DecisionValue device.tpm.enabled)"
+                "$(Label 'Specification' 'Especificación') · $(DecisionValue device.tpm.specification)"
+            )
+            DecisionRow (Label 'Identity and access' 'Identidad y acceso') @(
+                $join
+                "$(Label 'Direct local admin members' 'Miembros directos de administradores locales') · $(DecisionValue device.local-administrators.direct-member-count)"
+                "$(Label 'Enumeration complete' 'Enumeración completa') · $(DecisionValue device.local-administrators.enumeration-complete)"
+            )
+            DecisionRow (Label 'Management' 'Administración') @(
+                "$(Label 'Local MDM provider available' 'Proveedor MDM disponible') · $(DecisionValue device.mdm-bridge.provider-available)"
+                "$(Label 'Group Policy origins' 'Orígenes de directivas de grupo') · $(DecisionValue policy.applied.origin -Tally)"
+                "$(Label 'Applicable' 'Aplicables') · $(DecisionValue policy.applied.applicable -Tally)"
+            )
+            DecisionRow (Label 'Update deferral (days)' 'Aplazamiento (días)') @(
+                "$(Label 'Feature / quality' 'Características / calidad')"
+                "Windows · $(DecisionValue policy.windows-update.defer-feature-updates-days) / $(DecisionValue policy.windows-update.defer-quality-updates-days)"
+                "MDM · $(DecisionValue policy.mdm.update.defer-feature-updates-days) / $(DecisionValue policy.mdm.update.defer-quality-updates-days)"
+            )
+            DecisionRow 'Defender Antivirus' @(
+                (DecisionValue policy.defender.running-mode)
+                "$(Label 'Real-time protection' 'Protección en tiempo real') · $(DecisionValue policy.defender.real-time-protection-enabled)"
+                "$(Label 'Tamper protection' 'Protección contra alteraciones') · $(DecisionValue policy.defender.tamper-protected)"
+            )
+            DecisionRow (Label 'Attack prevention' 'Prevención de ataques') @(
+                "$(Label 'ASR rule actions' 'Acciones de reglas ASR') · $(DecisionValue policy.defender.asr.action -Tally)"
+                "$(Label 'Network protection' 'Protección de red') · $(DecisionValue policy.defender.network-protection)"
+            )
+            DecisionRow (Label 'Firewall enabled' 'Firewall habilitado') @(
+                "$(Label 'Domain' 'Dominio') · $(DecisionValue policy.firewall.enabled subject:policy-firewall-profile:domain)"
+                "$(Label 'Private' 'Privado') · $(DecisionValue policy.firewall.enabled subject:policy-firewall-profile:private)"
+                "$(Label 'Public' 'Público') · $(DecisionValue policy.firewall.enabled subject:policy-firewall-profile:public)"
+            )
+            DecisionRow (Label 'OS volume' 'Volumen del sistema') @(
+                "$(Label 'BitLocker protection' 'Protección BitLocker') · $(DecisionValue policy.bitlocker.protection-status)"
+                "$(Label 'Conversion' 'Conversión') · $(DecisionValue policy.bitlocker.conversion-status)"
+                "$(Label 'Method' 'Método') · $(DecisionValue policy.bitlocker.encryption-method)"
+            )
+            DecisionRow (Label 'First-day access' 'Acceso inicial') @(
+                "$(Label 'Mapped drive' 'Unidad asignada') · $driveSummary"
+                "VPN · $vpnSummary"
+                "$(Label 'Network printer' 'Impresora de red') · $(DecisionValue resource.printer.network -Tally)"
+            )
+            DecisionRow (Label 'Certificates' 'Certificados') @(
+                $certificateSummary
+                "$(Label 'Purpose' 'Uso') · $(DecisionValue certificate.purpose -Tally)"
+                "$(Label 'Validity' 'Vigencia') · $(DecisionValue certificate.validity-state -Tally)"
+                "$(Label 'Trust' 'Confianza') · $(DecisionValue certificate.trust-state -Tally)"
+            )
+            DecisionRow (Label 'Service access' 'Acceso a servicios') @(
+                $httpSummary
+                if ($wpadGap) { Label 'WPAD discovery failed. Confirm the approved route.' 'Falló la detección WPAD. Confirma la ruta autorizada.' }
+            )
+        )
+        '<section id="decision"><h2>' + $heading + '</h2><p>' + $lead + '</p><h3>' +
+            (Label 'Recorded on this PC' 'Datos observados en este equipo') + '</h3><table><tbody>' +
+            ($lines -join '') + '</tbody></table><p>' +
+            (Label 'Complete describes collection only. Unknown does not mean disabled. Counts refer to observations. Check coverage and source records before acting.' 'Completa describe solo la recopilación. Desconocido no significa deshabilitado. Los recuentos corresponden a observaciones. Revisa la cobertura y las fuentes antes de actuar.') +
+            '</p><p>' + (Label 'Local MDM and antivirus signals cannot confirm Intune enrollment or Defender for Endpoint reporting.' 'Los datos locales de MDM y antivirus no confirman la inscripción en Intune ni el envío de datos a Defender para punto de conexión.') +
+            '</p></section>'
+    }
     function Inventory {
         $unnamed = 0
         $columns = @(
@@ -892,6 +1049,8 @@ function New-ConsoleReportHtml {
                 }
                 '<p class="gap"><strong>' + $appSummary + '</strong></p><p>' + $hint + '</p><div hidden>' +
                     (Inventory) + '</div>' + $checks + $values
+            } elseif ($decisionLayout -and $registrations.Count) {
+                '<div id="inventorySlot"><div id="registrations">' + (Inventory) + '</div></div>' + $checks + $values
             } else { (Inventory) + $checks + $values }
         } elseif (!$panel.count) {
             $checks + $values
@@ -1038,12 +1197,35 @@ function New-ConsoleReportHtml {
 </style>
 '@
     }
+    if ($decisionLayout) {
+        if ($mode -eq 'LocalOnly') {
+            $skipped = @($Record.coverage | Where-Object scopeId -like 'scope:connectivity.*').Count
+            $other = $gaps - $policyAbsences - $skipped
+            $coverageSummary = Label "Skipped by choice · $skipped · No explicit policy · $policyAbsences · Other gaps · $other (Denied $denied)" "Omitidas por elección · $skipped · Sin directiva explícita · $policyAbsences · Otras comprobaciones incompletas · $other (Denegados $denied)"
+        }
+        $style += @'
+<style>
+#decision,#appAppendix{display:none}
+@media print {
+ body:not(.summary):not(.evidence) #decision{display:block;break-after:page}
+ #decision h2,#decision h3{margin:1rem 0 .3rem;color:#123666}
+ #decision p{margin:.4rem 0;color:#334f75}
+ #decision table{width:100%;font-size:9pt;border-collapse:collapse;line-height:1.35}
+ #decision th,#decision td{padding:.43rem .35rem;text-align:left;vertical-align:top;border-bottom:1px solid #bed1eb}
+ #decision th{width:26%;color:#143c70}
+ #decision tr{break-inside:avoid}
+ body:not(.summary):not(.evidence) #appAppendix:has(#registrations){display:block;break-before:page}
+ #appAppendix h2{color:#123666}
+}
+</style>
+'@
+    }
     $html = @"
 <!doctype html>
 <html lang="$Language" data-review="console-b">
 <head>
 <meta charset="utf-8">
-$(Get-ConsoleReportPolicy -Prior:$prior)
+$(Get-ConsoleReportPolicy -Prior:$prior -InlineInventory:(!$decisionLayout))
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WIN-PCInfo · $(Label 'Assessment report' 'Informe de evaluación')</title>
 $style
@@ -1063,7 +1245,7 @@ $(Get-ConsoleReportStyle)
     '<small class="print-mode short-label">' + (Label 'Summary report · See the protected report for coverage and individual records.' 'Resumen · Consulta la cobertura y los registros individuales en el informe protegido.') + '</small>' +
     '<small class="print-mode full-label">' + (Label 'Full evidence report · Includes individual observations and the technical appendix.' 'Informe con toda la evidencia · Incluye las observaciones individuales y el anexo técnico.') + '</small>'
 })
-</section>
+</section>$(if ($decisionLayout) { DecisionBrief })
 <div id="tools" hidden tabindex="-1">
 <div class="controls">
 <input id="search" type="search" placeholder="$(Label 'Search observations, checks and findings…' 'Buscar observaciones, comprobaciones y hallazgos…')" aria-label="$(Label 'Search findings' 'Buscar hallazgos')">
@@ -1080,11 +1262,13 @@ $(Get-ConsoleReportStyle)
 <li>$(Label 'Pilot Conditional Access in report-only mode. Verify recovery access, Intune compliance and Defender reporting before enforcing it.' 'Probar el acceso condicional en modo de solo informe. Validar el acceso de recuperación, cumplimiento de Intune y telemetría de Defender antes de exigirlo.')</li></ol>
 <small>$(Label 'Microsoft Learn · reviewed 12 Dec 2026' 'Microsoft Learn · revisión del 12 dic 2026')</small>
 <p>learn.microsoft.com/intune/solutions/cloud-native-endpoints/entra-join-types<br>learn.microsoft.com/windows/deployment/windows-autopilot/windows-autopilot-reset</p>
-</section>
+</section>$(if ($decisionLayout -and $registrations.Count) {
+    '<section id="appAppendix"><h2>' + (Label 'Appendix · Application inventory' 'Anexo · Inventario de aplicaciones') + '</h2></section>'
+})
 <details id="technical" tabindex="-1" open><summary>$(Label 'Technical evidence, sources and diagnostics' 'Evidencia técnica, fuentes y diagnósticos en inglés')</summary>
 <div lang="en">$appendix</div></details>
 <a href="#top">$(Label 'Back to overview' 'Volver al resumen')</a>
-$(Get-ConsoleReportScript -Prior:$prior)
+$(Get-ConsoleReportScript -Prior:$prior -InlineInventory:(!$decisionLayout))
 </body>
 </html>
 "@

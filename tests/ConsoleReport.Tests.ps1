@@ -54,6 +54,9 @@ $inputs = @{
 }
 
 
+$inlinePrint = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -PriorInlineInventory @inputs
+Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $inlinePrint) '1.1.4 inline inventory remains readable'
+Assert-Equal $false ([Text.Encoding]::UTF8.GetString($inlinePrint).Contains('id="decision"')) 'reopening does not rewrite old pages'
 $originalPrint = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -PriorEvidenceLabels @inputs
 Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $originalPrint) '1.1.3 original print labels remain readable'
 $previousLayout = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -PriorPrintLayout @inputs
@@ -82,6 +85,17 @@ foreach ($op in $oldCatalog.operations) {
 $oldCatalog.endpoints = @($oldCatalog.endpoints[0..2])
 foreach ($target in $oldCatalog.endpoints) {
     foreach ($key in 'serviceGroup','purpose','purposeEs') { $target.PSObject.Properties.Remove($key) }
+}
+Restore-ConsoleReportInventoryDefinitions -Network $prior.NetworkTopologyPolicy -Software $prior.SoftwareInventoryPolicy
+# Independent SHA-256 of the compact JSON from the shipped 68874fb definitions.
+foreach ($pair in @(
+    ,@($prior.NetworkTopologyPolicy,'DAB292FB1AF9307EC46C24E96330F1558560BB11CA3F7D5A432CEE37050E8B98')
+    ,@($prior.SoftwareInventoryPolicy,'0B663F5B6037FB6589B3769AFB0253048E20DB5168F17E8E5DB4B74984E548E7')
+    ,@($oldCatalog,'2BD53B93868F80454A8497BF5E5490E9FA78E446E7E50881C2F0F143A2223E9C')
+)) {
+    $json = ConvertTo-Json -InputObject $pair[0] -Depth 100 -Compress
+    $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($json)))
+    Assert-Equal $pair[1] $actual 'historical definitions must reproduce the actual previous release'
 }
 $original = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage en -LegacyCoverageText @prior
 Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $original) 'pre-inactivity release remains readable'
@@ -118,7 +132,7 @@ foreach ($lang in 'en','es') {
     $report = New-DeviceReadinessReportBytes -Record $variant -ConsoleReportLanguage $lang @inputs
     $text = [Text.Encoding]::UTF8.GetString($report)
     $contract = Test-AssessmentReportContract -ReportBytes $report -Record $variant -ExpectUnicode $true
-    Assert-Equal $true $text.Contains('renderer assessment-report/1.1.4') 'clarified evidence layout has a distinct rendering identity'
+    Assert-Equal $true $text.Contains('renderer assessment-report/1.1.5') 'consultant decision layout has a distinct rendering identity'
     Assert-Equal $true $contract.verified 'reviewed code and text-only observation accepted'
     Assert-Equal $true $text.Contains([Net.WebUtility]::HtmlEncode($attack)) 'hostile markup stays text'
     Assert-Equal $false $text.Contains($attack) 'no raw HTML from observed fields'
@@ -147,6 +161,40 @@ foreach ($lang in 'en','es') {
 
 # Exercise the presentation independently of the collector. Overlapping
 # names, absent fields and denied checks must not distort row counts.
+# Consultant values must come from the record, including false, zero,
+# repeated actions and non-observed states. Never combine firewall profiles.
+$decisionRecord=$baseRecord | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40 -DateKind String
+$decisionRecord.observations = @($decisionRecord.observations) + @(
+    foreach ($entry in @(
+        ,@('device.tpm.present',$false,'device')
+        ,@('device.secure-boot.enabled',$true,'device')
+        ,@('device.local-administrators.direct-member-count',0,'device')
+        ,@('policy.firewall.enabled',$true,'policy-firewall-profile:private')
+        ,@('policy.firewall.enabled',$false,'policy-firewall-profile:domain')
+        ,@('policy.defender.asr.action','Audit','asr:1')
+        ,@('policy.defender.asr.action','Audit','asr:2')
+        ,@('policy.defender.asr.action','Block','asr:3')
+        ,@('policy.bitlocker.protection-status','Off','volume')
+        ,@('policy.windows-update.defer-feature-updates-days',0,'device')
+        ,@('policy.mdm.update.defer-feature-updates-days',$null,'device')
+        ,@('policy.applied.origin','Domain','gpo:0')
+        ,@('certificate.purpose',$attack,'certificate:test')
+    )) {
+        [pscustomobject]@{fieldId='field:'+$entry[0];subjectId='subject:'+$entry[2];provenanceId='provenance:test'
+            valueState=if ($null -eq $entry[1]) {'ObservedAbsent'} else {'ObservedValue'};value=$entry[1]}
+    }
+)
+$decisionHtml=New-ConsoleReportHtml -Record $decisionRecord -TechnicalHtml '<body></body>' -Language en
+$decision=[regex]::Match($decisionHtml,'(?s)<section id="decision">.*?</section>').Value
+foreach ($fact in 'TPM present · No','Secure Boot · Yes','Direct local admin members · 0',
+    'Private · Yes','Domain · No','Public · Unknown','Audit × 2, Block × 1','BitLocker protection · Off',
+    'Windows · 0 / Unknown','MDM · Observed absent / Unknown','Group Policy origins · Domain × 1',
+    [Net.WebUtility]::HtmlEncode($attack)) {
+    Assert-Equal $true $decision.Contains($fact) "consultant decision shows $fact"
+}
+Assert-Equal $false $decision.Contains($attack) 'consultant fields remain encoded'
+Assert-Equal $false $decisionHtml.Contains('id="appAppendix"') 'do not print an empty appendix'
+
 $catalog = $baseRecord | ConvertTo-Json -Depth 40 | ConvertFrom-Json -Depth 40 -DateKind String
 $catalog.observations = @($catalog.observations) + @(
     foreach ($entry in @(
@@ -173,6 +221,7 @@ $catalog.coverage = @($catalog.coverage) + @(
     [pscustomobject]@{scopeId='scope:software.msix.machine';state='Denied';reasonCode='TEST.DENIED'}
 )
 $book = New-ConsoleReportHtml -Record $catalog -TechnicalHtml '<body></body>' -Language en
+Assert-Equal $true ($book.IndexOf('id="appAppendix"') -gt $book.IndexOf('id="plan"')) 'appendix follows migration guidance'
 $panel = [regex]::Match($book,'(?s)<article id="area5".*?</article>').Value
 $inventory = [regex]::Match($panel,'(?s)<table id="inventory">.*?</table>').Value
 Assert-Equal 3 ([regex]::Matches($inventory,'<tr><td>').Count) 'three registrations including the one without a display name'

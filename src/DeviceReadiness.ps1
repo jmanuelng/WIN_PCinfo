@@ -1062,7 +1062,8 @@ function Test-AssessmentReportContract {
         $interactionVerified = Test-ConsoleReportInteraction -Html $text
         if ($interactionVerified) {
             $priorScript = $text.Contains((Get-ConsoleReportScript -Prior))
-            $text = $text.Replace((Get-ConsoleReportScript -Prior:$priorScript), '')
+            $inline = $text.Contains((Get-ConsoleReportScript -InlineInventory))
+            $text = $text.Replace((Get-ConsoleReportScript -Prior:$priorScript -InlineInventory:$inline), '')
         }
     }
     # Only scan markup in the Console body. Observations are encoded text
@@ -1240,11 +1241,12 @@ function New-DeviceReadinessReportBytes {
         [Parameter()][ValidateSet('', 'en', 'es')][string] $ConsoleReportLanguage = '',
         [switch] $LegacyCoverageText,
         [switch] $PriorPrintLayout,
-        [switch] $PriorEvidenceLabels
+        [switch] $PriorEvidenceLabels,
+        [switch] $PriorInlineInventory
     )
 
     # Prior reports must be reconstructed exactly for protected reopening.
-    $renderer = if ($LegacyCoverageText) { 'assessment-report/1.1.1' } elseif ($PriorPrintLayout) { 'assessment-report/1.1.2' } elseif ($PriorEvidenceLabels) { 'assessment-report/1.1.3' } else { 'assessment-report/1.1.4' }
+    $renderer = if ($LegacyCoverageText) { 'assessment-report/1.1.1' } elseif ($PriorPrintLayout) { 'assessment-report/1.1.2' } elseif ($PriorEvidenceLabels) { 'assessment-report/1.1.3' } elseif ($PriorInlineInventory -or !$ConsoleReportLanguage) { 'assessment-report/1.1.4' } else { 'assessment-report/1.1.5' }
     if (($DerivationKind -ne 'Original') -ne (-not [string]::IsNullOrEmpty($SourceReportSha256))) {
         throw 'A derived report requires its source report digest; an original report cannot claim a source report.'
     }
@@ -2233,7 +2235,7 @@ $crossDomainSection
         '</p>(?=\s*(?:<(?:p|h[1-6]|ul|ol|dl|div|details|section|aside|nav|table)\b|</(?:body|div|section|header|main)>))'
     )){$html=[regex]::Replace($html,$pattern,'')}
     if ($ConsoleReportLanguage) {
-        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy -LegacyCoverageText:$LegacyCoverageText -PriorPrintLayout:$PriorPrintLayout -PriorEvidenceLabels:$PriorEvidenceLabels
+        $html = New-ConsoleReportHtml -Record $Record -TechnicalHtml $html -Language $ConsoleReportLanguage -ServicePolicy $MicrosoftConnectivityPolicy -LegacyCoverageText:$LegacyCoverageText -PriorPrintLayout:$PriorPrintLayout -PriorEvidenceLabels:$PriorEvidenceLabels -PriorInlineInventory:$PriorInlineInventory
     }
     # Return the bounded buffer as one value. Enumerating each byte through
     # PowerShell created a boxed pipeline object per byte and a second buffer.

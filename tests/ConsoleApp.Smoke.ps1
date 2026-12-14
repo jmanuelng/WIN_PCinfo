@@ -298,6 +298,9 @@ try {
         } elseif ($html -match 'Exact generic targets approved|login\.microsoftonline\.com|enterpriseregistration\.windows\.net|enterpriseenrollment-s\.manage\.microsoft\.com|outlook\.office\.com|officecdn\.microsoft\.com|security\.microsoft\.com') {
             throw 'Local Only report contains connectivity targets.'
         }
+        if (!$ServiceReview -and ($html -notmatch '(Skipped by choice|Omitidas por elección) · 8' -or $html.Contains('id="services"'))) {
+            throw 'Local Only must distinguish the eight skipped scopes and omit the service matrix.'
+        }
         if ($DemoDenied -and $html -notmatch '(Denied|Denegados) [1-9]') { throw 'Missing admin denial coverage' }
         if ($pass -eq 1) {
             $web=$display.Content.CoreWebView2
@@ -350,7 +353,24 @@ try {
                 if ($matrix.Result -cne 'true') { throw 'Service evidence is incomplete or hidden' }
                 Invoke-WindowEvents
             }
-            if ($ServiceReview) {
+            if (!$DemoDenied) {
+                $printState=$web.ExecuteScriptAsync(@'
+(() => {
+  const table = document.getElementById('inventory');
+  const parent = table.parentElement;
+  const count = table.tBodies[0].rows.length;
+  const brief = document.querySelector('#decision');
+  if (!brief || brief.getClientRects().length || !count) return false;
+  window.dispatchEvent(new Event('beforeprint'));
+  const moved = table.closest('#appAppendix') && table.tBodies[0].rows.length===count;
+  window.dispatchEvent(new Event('afterprint'));
+  return !!moved && table.parentElement===parent && !!table.closest('#area5') && table.tBodies[0].rows.length===count;
+})()
+'@)
+                Wait-ConsoleState { $printState.IsCompleted } 12
+                if ($printState.Result -cne 'true') { throw 'Inventory did not move to the appendix and back.' }
+            }
+            if (!$DemoDenied) {
                 # Synthetic only. Exercise the report controls without opening a system print dialog.
                 $pages = @{}
                 foreach ($mode in 'consultant','all','short') {

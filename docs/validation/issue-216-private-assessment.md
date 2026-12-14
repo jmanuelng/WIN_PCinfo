@@ -1,6 +1,22 @@
 # First private assessment checkpoint for #216
 
-The owner approved the [Console B interface and facts-first report](https://github.com/jmanuelng/WIN_PCinfo/issues/216#issuecomment-7661071177). The [earlier evaluation](issue-216-console-evaluation.md) describes their behavior. The signed Windows 11 assessment is pending. No client evidence, private signing identifiers or local screenshots belong in this document.
+The owner approved the [Console B interface and facts-first report](https://github.com/jmanuelng/WIN_PCinfo/issues/216#issuecomment-7661071177). The [earlier evaluation](issue-216-console-evaluation.md) describes their behavior. The remaining acceptance checks must be tied to one signed Windows 11 run. No client evidence, private signing identifiers or local screenshots belong in this document.
+
+## Final Windows 11 acceptance run
+
+Use a fresh extraction of the signed candidate. Keep the candidate identifier, timings and outcome together. Keep the protected package, recordings and any printed copies on the approved private PC. A PDF is a separate plaintext copy. Use print preview and cancel unless a separate copy is necessary.
+
+1. Double-click **WIN-PCInfo.exe** from the normal Windows session. Select **Get started**, turn off Microsoft connectivity and continue. Confirm **Local Only** and the expected results folder. Decline once. Check that collection did not start and no new result appeared.
+2. Select **Start again** and explicitly switch off connectivity again. Check the plan before approving. Use the default results folder. Record elapsed time, progress, any pause and whether an approved administrator worker obscures the app. Windows itself must still show the normal permission prompt when elevation is required.
+3. When available, use existing authorized network telemetry to verify assessment traffic independently. Record the observation window and whether any requests were attributable to the assessment. A zero-target plan, a skipped check and a quiet desktop are insufficient evidence of measured traffic. Leave this check unverified if monitoring is unavailable. Do not change audit settings.
+4. Open the report. Check the Local Only label, eight intentionally skipped connectivity scopes and absence of approved service targets. Compare the application total with Results. Confirm the join, TPM or Secure Boot state and one protection fact against independent local observations. Compare the Consultant print preview with the corresponding HTML fields, limits and next action. Check that the inventory follows the migration plan.
+5. Close the viewer, reopen the same report, then close the viewer again and select **Close**. Check foreground placement, the viewing cleanup message and whether any new temporary file, journal or workspace remains. Do not remove unexpected residue. Preserve the encrypted package. Record whether the recommendation helps decide what to keep, test or defer and why.
+
+### What the engineering checks establish
+
+The Local Only request boundary test exercises the collection dispatch path with a request counter and checks offline certificate-chain handling. The Console smoke test checks consent, service target omission, protected reopening, unchanged ciphertext and cleanup with synthetic data. It also renders summary, Consultant and full evidence PDFs. These checks do not measure traffic on the operator's PC. Report binding reconstructs the original report from the validated record and compares all bytes before opening. Historical definitions are used only to verify earlier reports. Previously saved reports keep their original layout.
+
+The Consultant print view in renderer 1.1.5 puts the recommendation and selected recorded facts first. Counts describe observations, not unique software products, policy enforcement or a tenant verdict. The HTML tabs and full evidence view retain field-level observations and source context. The complete application registration table prints in the appendix, including rows hidden by interactive filters.
 
 ## First launch on a test PC
 
@@ -12,7 +28,7 @@ The private build still requires installed PowerShell. The separate runtime-free
 
 ## How to resume
 
-Use the approved, installed code-signing identity under the initiating user's normal Windows account. Keep the private key in its provider. The private build needs the installed Microsoft-signed x64 PowerShell 7.6+ 7.x executable and the cached dependencies described in the evaluation notes. Use the following command only for an authorized private build with the selected certificate thumbprint in a local variable.
+Use the approved, installed code-signing identity under the initiating user's normal Windows account. Keep the private key in its provider. The private build needs the installed Microsoft-signed stable x64 PowerShell 7.x executable at 7.6.7 or later and the cached dependencies described in the evaluation notes. Use the following command only for an authorized private build with the selected certificate thumbprint in a local variable.
 
 ```powershell
 $build = & ./build/BuildConsole.ps1 -Mode Private -Offline -SigningThumbprint $approvedThumbprint
