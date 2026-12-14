@@ -8,8 +8,8 @@ Assert-QualificationCleanupReady
 
 # Generated-application tests inherit this console. A default Windows OEM
 # 437 code page fails the documented UTF-8 contract with
-# RUNTIME.ENCODING_INCOMPATIBLE, so the independent Sandcastle gate and a
-# local `pwsh -File ./tests/Run-Tests.ps1` look like product regressions.
+# RUNTIME.ENCODING_INCOMPATIBLE, which can make a local test run look
+# like a product regression.
 # Set the host encoding before any test file runs.
 try {
     $null = cmd /c "chcp 65001 >NUL"
