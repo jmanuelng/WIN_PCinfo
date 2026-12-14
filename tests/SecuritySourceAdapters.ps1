@@ -86,6 +86,7 @@ function Get-ControlledNetFirewallProfile {
     }
 }
 function Get-ControlledSmartScreenKey {
+    if('__CASE__' -eq 'SmartScreenKeyMissing'){return `$null}
     if('__CASE__' -eq 'Denied'){throw [UnauthorizedAccessException]::new('Synthetic source denied.')}
     `$key=[pscustomobject]@{}
     `$key|Add-Member ScriptMethod Dispose {}
@@ -123,7 +124,14 @@ function Assert-SecuritySourceReport {
         if($Scenario -eq 'ImportDenied' -and $scope -notlike 'smartscreen.*'){$expected='Denied'}
         if($Scenario -in @('AsrBound','AsrMismatch') -and $scope -eq 'defender.asr'){$expected='Partial'}
         if($Scenario -eq 'NetworkMissing' -and $scope -eq 'defender.network-protection'){$expected='Partial'}
-        if($Scenario -eq 'SmartScreenMissing' -and $scope -like 'smartscreen.*'){$expected='Unavailable'}
+        if($Scenario -in 'SmartScreenMissing','SmartScreenKeyMissing' -and $scope -like 'smartscreen.*'){
+            $expected='Unavailable'
+            $prefix=if($scope -eq 'smartscreen.shell'){'POLICY.SMARTSCREEN_SHELL'}else{'POLICY.SMARTSCREEN_APP_INSTALL'}
+            $reason=if($Scenario -eq 'SmartScreenMissing'){"${prefix}_VALUE_ABSENT"}else{"${prefix}_KEY_ABSENT"}
+            Assert-Equal $reason @($Record.coverage|Where-Object scopeId -eq "scope:policy.$scope")[0].reasonCode 'missing policy is distinguishable from denial'
+            Assert-Equal 0 @($Record.observations | Where-Object fieldId -like 'field:policy.smartscreen.*').Count 'absence cannot prove a disabled SmartScreen state'
+            Assert-Equal $true $Html.Contains($reason) 'protected HTML preserves the missing signal reason'
+        }
         if($Scenario -eq 'SmartScreenMalformed' -and $scope -like 'smartscreen.*'){$expected='Malformed'}
         Assert-Equal $expected @($Record.coverage|Where-Object scopeId -eq "scope:policy.$scope")[0].state 'installed CDXML security sources execute and preserve independent coverage'
     }

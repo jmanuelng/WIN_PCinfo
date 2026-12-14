@@ -19,7 +19,7 @@ function Get-MicrosoftConnectivityExecutionContext {
     $proxy=$script:ConnectivityCase -in @('WindowsProxy','ProxyBlocked','ProxyOnly','ProxyInvalidChain','ProxyTlsFailure','Suspected')
     $address=if($script:ConnectivityCase -eq 'ContextChanged' -and $script:StatusDeskTransport.State.ContainsKey('ConnectivityRequests')){'192.0.2.54'}else{'192.0.2.53'}
     [pscustomobject]@{ resolverState='Available'; resolvers=@($address); routes=@($Policy.endpoints | ForEach-Object {
-        [pscustomobject]@{endpointId=$_.endpointId;supported=($script:ConnectivityCase -ne 'AutomaticProxy');transportMode=$(if($proxy){'WindowsProxy'}elseif($script:ConnectivityCase -eq 'AutomaticProxy'){'Indeterminate'}else{'Direct'});proxyState=$(if($proxy){'Used'}elseif($script:ConnectivityCase -eq 'AutomaticProxy'){'Unavailable'}else{'Bypassed'});proxyUri=$(if($proxy){'http://192.0.2.80:8080/'}else{$null})}
+        [pscustomobject]@{endpointId=$_.endpointId;supported=($script:ConnectivityCase -ne 'AutomaticProxy');transportMode=$(if($proxy){'WindowsProxy'}elseif($script:ConnectivityCase -eq 'AutomaticProxy'){'Indeterminate'}else{'Direct'});proxyState=$(if($proxy){'Used'}elseif($script:ConnectivityCase -eq 'AutomaticProxy'){'Unavailable'}else{'Bypassed'});proxyReason=$(if($script:ConnectivityCase -eq 'AutomaticProxy'){'CONNECTIVITY.PROXY_AUTODETECT'}else{''});proxyUri=$(if($proxy){'http://192.0.2.80:8080/'}else{$null})}
     }) }
 }
 function Register-ControlledConnectivityRequest {
@@ -101,6 +101,10 @@ function Assert-ConnectivitySourceReport {
         }
     }
     if($Scenario -eq 'AutomaticProxy'){
+        Assert-Equal $true $console.Contains('Automatic proxy discovery is enabled') 'explain why automatic routing could not be evaluated'
+        Assert-Equal $true $console.Contains('CONNECTIVITY.PROXY_AUTODETECT') 'preserve the approved scope reason'
+        $spanish=New-ConsoleReportHtml -Record $Record -TechnicalHtml $Html -Language es -ServicePolicy $catalog
+        Assert-Equal $true ([Net.WebUtility]::HtmlDecode($spanish)).Contains('La detección automática del proxy está activada') 'Spanish routing explanation'
         Assert-Equal $true $console.Contains('HTTP not attempted. 6 skipped.') 'skipped requests have no failure denominator'
         Assert-Equal $true $console.Contains('Windows proxy route could not be confirmed') 'proxy gap explained'
         Assert-Equal 6 ([regex]::Matches($table,'HTTP · Not attempted')).Count 'all six HTTP cells show skipped'

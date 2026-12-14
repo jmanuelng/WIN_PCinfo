@@ -124,6 +124,80 @@ if($workerSource -match '(?i)gpresult|secedit|(?:^|[^A-Za-z])LGPO(?:\.exe)?(?:$|
     throw 'The privileged policy source must not install tools or parse localized command output.'
 }
 
+# Exercise the reviewed LSA reader with a managed stand-in for the four
+# read/release calls. No policy handle or device data enters this fixture.
+& {
+    function Slice-Worker([string]$From,[string]$Until) {
+        $start=$workerSource.IndexOf($From)
+        $end=$workerSource.IndexOf($Until,$start)
+        if($start -lt 0 -or $end -le $start){throw 'LSA fixture boundary changed.'}
+        $workerSource.Substring($start,$end-$start)
+    }
+    $types=Slice-Worker 'public sealed class WinPCInfoUserRightSnapshot' '    private const uint WSC_SECURITY_PROVIDER_FIREWALL'
+    $layout='    [StructLayout(LayoutKind.Sequential)]'+(Slice-Worker '    private struct LSA_OBJECT_ATTRIBUTES' '    [DllImport("Netapi32.dll"')
+    $reader=Slice-Worker '    public static WinPCInfoUserRightSnapshot ReadUserRight(' '    // Windows SDK iwscapi.h.'
+    $source=@'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+'@
+    $source+="`n"+$types.Replace('WinPCInfoEffectivePolicyNativeSource','ControlledRights')+$layout+$reader+@'
+    public static int Count, Closed, Freed;
+    public static bool Denied;
+    static int LsaOpenPolicy(IntPtr target, ref LSA_OBJECT_ATTRIBUTES a, uint access, out IntPtr policy) {
+        policy=IntPtr.Zero;
+        if (target!=IntPtr.Zero || access!=0x801 || Denied) return 5;
+        policy=new IntPtr(1);
+        return 0;
+    }
+    static void ThrowStatus(int code,string name){ if(code!=0) throw new Win32Exception(code); }
+    static void LsaClose(IntPtr policy){ Closed++; }
+    static void LsaFreeMemory(IntPtr data){ Marshal.FreeHGlobal(data); Freed++; }
+    static int LsaEnumerateAccountsWithUserRight(IntPtr policy, ref LSA_UNICODE_STRING right, out IntPtr buffer, out uint count) {
+        count=(uint)Count;
+        buffer=IntPtr.Zero;
+        if(Count==0) return STATUS_NO_MORE_ENTRIES;
+        buffer=Marshal.AllocHGlobal((IntPtr.Size+32)*Count);
+        for(int i=0;i<Count;i++){
+            var sid=new SecurityIdentifier("S-1-5-"+(20+i));
+            var bytes=new byte[sid.BinaryLength];
+            sid.GetBinaryForm(bytes,0);
+            var ptr=IntPtr.Add(buffer,IntPtr.Size*Count+32*i);
+            Marshal.Copy(bytes,0,ptr,bytes.Length);
+            Marshal.WriteIntPtr(buffer,IntPtr.Size*i,ptr);
+        }
+        return 0;
+    }
+}
+'@
+    if($source.Contains('DllImport')){throw 'Uncontrolled LSA call.'}
+    Add-Type -TypeDefinition $source
+    foreach($count in 0,8,9){
+        [ControlledRights]::Count=$count
+        $snapshot=[ControlledRights]::ReadUserRight('right:service-logon',8)
+        Assert-Equal ([Math]::Min(8,$count)) $snapshot.DirectSids.Length 'bounded direct assignments'
+        Assert-Equal ($count -gt 8) $snapshot.BoundExceeded 'distinguish the exact cap from overflow'
+    }
+    Assert-Equal 3 ([ControlledRights]::Closed) 'close each opened handle'
+    Assert-Equal 2 ([ControlledRights]::Freed) 'release both allocated lists'
+    $stateSource=Slice-Worker 'function Get-WorkerAccessState {' 'function Get-LiveFirmwareResult {'
+    . ([scriptblock]::Create($stateSource))
+    $block=Slice-Worker '    $rightGap=$false' '    $optionDefinitions=@('
+    $block=$block.Replace('[WinPCInfoEffectivePolicyNativeSource]::ReadUserRight','[ControlledRights]::ReadUserRight')
+    if($block.Contains('WinPCInfoEffectivePolicyNativeSource')){throw 'Unexpected native source.'}
+    . ([scriptblock]::Create((Slice-Worker 'function Set-EffectivePolicyScopeState {' 'function New-SyntheticEffectivePolicyResult {')))
+    foreach($denied in $false,$true){
+        [ControlledRights]::Denied=$denied
+        $result=New-EffectivePolicySyntheticPayload -Policy $policy -Scenario Workgroup
+        . ([scriptblock]::Create($block))
+        $expected=if($denied){'POLICY.USER_RIGHTS_DENIED'}else{'POLICY.USER_RIGHTS_EVIDENCE_BOUND_EXCEEDED'}
+        Assert-Equal $expected $result.scopeStates[11].reasonCode 'real denial and bounded output have distinct reasons'
+    }
+    'PASS: controlled LSA access mask, native count, direct SID limit, denial and cleanup.'
+}
+
 # Run the production WSC reduction with a managed SDK-shaped source. The fake
 # replaces only COM activation/release. No Windows provider is queried.
 & {

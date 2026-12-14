@@ -1,7 +1,7 @@
 {
   "kind": "ControlledAssessmentClosedDiskWriterInventory",
   "version": "1.2.0",
-  "candidateSha256": "192203fb74f4da75357a0fef721f35336b1af52eff1db60a201c82cf11be4394",
+  "candidateSha256": "91031c8f4a529fe143b1d4eaf4e431bb4ac86c49b4187dc8f7621e9f55f3bc81",
   "harnessSha256": "24419552407d554ad409197fa5e7744505b35cffd89af118c1c983b3267a2e86",
   "scope": "OrdinaryControlledAssessmentWpfViewingAndFinitePrivilegedFaultWitnesses",
   "writers": [
@@ -39,7 +39,7 @@
     },
     {
       "path": "tests/ConnectivitySourceAdapters.ps1",
-      "sha256": "f125bc5752670b776284baf5c3066e17b22dbca005da4ca224835688553d22f5"
+      "sha256": "834b89f4fea3a42538d1e8408ab47cbd2ffd702309129d2df4ccaac17e606b77"
     },
     {
       "path": "tests/IdentitySourceAdapters.ps1",
@@ -63,7 +63,7 @@
     },
     {
       "path": "tests/RemoteSourceAdapters.ps1",
-      "sha256": "91223c24fdf31aa54609cce0d3fea5cdbb6ccac39ac0b87b78442c0368d00c97"
+      "sha256": "8a4ec5d16e0321549e0e72d3e997c1ed8c0dcbefa95df0b1a0c532a37b8b0b0a"
     },
     {
       "path": "tests/ResourceSourceAdapters.ps1",
@@ -75,11 +75,11 @@
     },
     {
       "path": "tests/SecuritySourceAdapters.ps1",
-      "sha256": "afeeaa87d8ad3612b8aad4a61324b949919468a049bba547b4c5bc7523c3235e"
+      "sha256": "1cfbc1c4a2987d15355d498cf076d4937c690e257b5ca05add00a278f6e2dabc"
     },
     {
       "path": "tests/SoftwareSourceAdapters.ps1",
-      "sha256": "e0a21ff890517c44f0abfd7162d422675a40c69a1730ef2b6e9059d2aefe6985"
+      "sha256": "c3bf02201f35816abff503eb0997ae1cf4f6238fc7ba2ca55f14bac495124ff5"
     },
     {
       "path": "tests/SoftwareSourceBoundary.ps1",

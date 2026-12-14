@@ -633,6 +633,26 @@ function New-ConsoleReportHtml {
             $panel.gaps++
         }
         $reason = if ($scope.PSObject.Properties['reasonCode']) { Enc $scope.reasonCode } else { '—' }
+        # Keep previous reports byte-stable. Only new collection reasons add text.
+        $detail = switch -Exact ($reason) {
+            'CONNECTIVITY.PROXY_AUTODETECT' { Label 'Automatic proxy discovery is enabled. HTTP was skipped.' 'La detección automática del proxy está activada. Se omitió HTTP.' }
+            'CONNECTIVITY.PROXY_SCRIPT' { Label 'Windows has a proxy script configured. HTTP was skipped.' 'Windows tiene configurado un script de proxy. Se omitió HTTP.' }
+            'CONNECTIVITY.PROXY_SCRIPT_AND_AUTODETECT' { Label 'Windows has both proxy discovery and a proxy script configured. HTTP was skipped.' 'Windows tiene configurados la detección automática y un script de proxy. Se omitió HTTP.' }
+            'CONNECTIVITY.PROXY_SETTINGS_UNREADABLE' { Label 'Windows connection settings were missing or unreadable.' 'Faltaba la configuración de conexión de Windows o no se pudo leer.' }
+            'CONNECTIVITY.PROXY_SETTINGS_MALFORMED' { Label 'The proxy settings could not be interpreted safely.' 'No se pudo interpretar la configuración del proxy de forma segura.' }
+            'CONNECTIVITY.PROXY_SETTINGS_CONFLICT' { Label 'Windows settings disagree about whether to use a manual proxy.' 'Las opciones de Windows no coinciden sobre el uso de un proxy manual.' }
+            'CONNECTIVITY.PROXY_STATIC_UNSUPPORTED' { Label 'The manual proxy settings did not identify a supported route.' 'La configuración manual del proxy no identificó una ruta compatible.' }
+            'POLICY.USER_RIGHTS_DENIED' { Label 'Windows denied access to local user rights.' 'Windows denegó el acceso a los derechos de usuario locales.' }
+            'POLICY.USER_RIGHTS_PARTIAL_DENIAL' { Label 'Windows denied access to some local user rights.' 'Windows denegó el acceso a algunos derechos de usuario locales.' }
+            'POLICY.WINRM_POLICY_ABSENT' { Label 'No explicit policy for unencrypted traffic was found.' 'No se encontró una directiva explícita para el tráfico sin cifrar.' }
+            'POLICY.WINRM_AUTH_VALUES_ABSENT' { Label 'No explicit authentication settings were found in the checked locations.' 'No se encontró configuración explícita de autenticación en las ubicaciones consultadas.' }
+            'POLICY.WINRM_LISTENER_KEY_ABSENT' { Label 'No local listener key was found. Runtime state is unknown.' 'No se encontró la clave de escucha local. Se desconoce el estado en ejecución.' }
+            'POLICY.WINRM_LISTENER_LIST_EMPTY' { Label 'The local listener list was empty. Runtime state is unknown.' 'La lista de escucha local estaba vacía. Se desconoce el estado en ejecución.' }
+            { $_ -cmatch '^POLICY\.SMARTSCREEN_(SHELL|APP_INSTALL)_(KEY|VALUE)_ABSENT$' } {
+                Label 'No explicit policy was found. SmartScreen may still be active.' 'No se encontró una directiva explícita. SmartScreen podría seguir activo.'
+            }
+        }
+        if ($detail) { $reason = (Enc $detail) + '<br><small>' + $reason + '</small>' }
         $panel.checks.Add('<tr data-c="' + $ordinal + '"><th scope="row">' + (Readable $key) +
             '</th><td>' + $state + '</td><td>' + $reason + '</td></tr>')
         $ordinal++

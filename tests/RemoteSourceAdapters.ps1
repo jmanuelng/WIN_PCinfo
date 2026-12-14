@@ -301,6 +301,10 @@ function Assert-RemoteSourceReport {
         Assert-Equal $expected @($Record.coverage|Where-Object scopeId -eq "scope:policy.$scope")[0].state "source disposition for $scope"
     }
     if($Scenario -eq 'Absent'){
+        foreach($code in 'POLICY.WINRM_POLICY_ABSENT','POLICY.WINRM_AUTH_VALUES_ABSENT','POLICY.WINRM_LISTENER_KEY_ABSENT'){
+            Assert-Equal 1 @($Record.coverage | Where-Object { $_.PSObject.Properties['reasonCode'] -and $_.reasonCode -eq $code }).Count 'absence must be distinguishable from an unsuccessful WinRM read'
+            Assert-Equal $true $Html.Contains($code) 'WinRM reason survives protected report generation'
+        }
         foreach($family in @('windows-update','legacy-auth')){
             $observations=@($Record.observations|Where-Object fieldId -like "field:policy.$family.*")
             Assert-Equal 3 $observations.Count 'successful registry absence remains explicit'

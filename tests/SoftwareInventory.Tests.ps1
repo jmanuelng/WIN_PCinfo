@@ -68,6 +68,25 @@ Assert-Equal 'Denied' $allUsersState.state `
 Assert-Equal 7 @($allUsersDenied.scopeStates | Where-Object state -eq 'Complete').Count `
     'all-user denial cannot erase independently completed sources'
 
+Assert-Equal 'SOFTWARE.ALL_USERS_ACCESS_DENIED' $allUsersState.reasonCode 'the fixture matches the worker denial reason'
+$conflict = New-SoftwareInventorySyntheticPayload -Scenario UserAndMachine -Policy $policy
+$machine = $conflict.scopeStates | Where-Object scopeId -eq 'scope:software.msix.machine'
+$machine.state='Denied'
+$machine.reasonCode=$allUsersState.reasonCode
+$conflict.entries=@([pscustomobject]@{scopeId=$machine.scopeId})+$conflict.entries
+$result=ConvertTo-SoftwareInventoryAttemptPayload $conflict $policy
+Assert-Equal 'Denied' ($result.scopeStates | Where-Object scopeId -eq $machine.scopeId).state 'a rejected row cannot override an explicit denial'
+Assert-Equal 0 @($result.entries | Where-Object scopeId -eq $machine.scopeId).Count 'denied data is never admitted'
+Assert-Equal 5 $result.entries.Count 'the other observations remain intact'
+foreach ($bad in @($null,[pscustomobject]@{},[pscustomobject]@{scopeId='scope:software.unknown'})) {
+    $sample=New-SoftwareInventorySyntheticPayload -Scenario RegistryViews -Policy $policy
+    $sample.entries+=@($bad)
+    $final=ConvertTo-SoftwareInventoryAttemptPayload $sample $policy
+    Assert-Equal 4 $final.entries.Count 'unidentifiable rows cannot abort previously verified observations'
+    Assert-Equal 0 @($final.scopeStates|Where-Object state -eq Complete).Count 'unknown scope cannot establish absence'
+    Assert-Equal $true (Test-SoftwareInventoryCollectorPayload $final $policy) 'the reduced payload is still valid'
+}
+
 $userDenied = (Invoke-SoftwareInventoryCollection -Policy $policy `
     -ValidationScenario DeniedUser).payload
 Assert-Equal 4 @($userDenied.scopeStates | Where-Object state -eq 'Denied').Count `

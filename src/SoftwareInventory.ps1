@@ -191,11 +191,22 @@ function ConvertFrom-SoftwareInventoryAdapterPayload {
     foreach($row in @($Payload.adapterRows)){
         try{$entries.Add((ConvertFrom-SoftwareInventoryAdapterRow -Row $row))}
         catch{
-            $scope=$Payload.scopeStates|Where-Object scopeId -eq ([string]$row.scopeId)|Select-Object -First 1
-            $ambiguousIdentity = $null -eq $scope -or
-                $_.Exception.Message -match '(context|scope|state) is invalid'
-            if(-not $ambiguousIdentity){$scope.state='Malformed';$scope.reasonCode='SOFTWARE.SOURCE_ENTRY_MALFORMED'}
-            else{foreach($candidate in @($Payload.scopeStates)){if($candidate.state -eq 'Complete'){$candidate.state='Malformed';$candidate.reasonCode='SOFTWARE.SOURCE_PAYLOAD_MALFORMED'}}}
+            $scope=$null
+            if ($null -ne $row -and $row.PSObject.Properties['scopeId'] -and $row.scopeId -is [string]) {
+                $scope=$Payload.scopeStates | Where-Object scopeId -eq $row.scopeId | Select-Object -First 1
+            }
+            if ($null -eq $scope -or $_.Exception.Message -match '(context|scope|state) is invalid') {
+                foreach ($candidate in @($Payload.scopeStates)) {
+                    if ($candidate.state -eq 'Complete') {
+                        $candidate.state='Malformed'
+                        $candidate.reasonCode='SOFTWARE.SOURCE_PAYLOAD_MALFORMED'
+                    }
+                }
+            }
+            elseif ($scope.state -eq 'Complete') {
+                $scope.state='Malformed'
+                $scope.reasonCode='SOFTWARE.SOURCE_ENTRY_MALFORMED'
+            }
         }
     }
     [pscustomobject][ordered]@{
@@ -531,16 +542,30 @@ function ConvertTo-SoftwareInventoryAttemptPayload {
     $counts = @{}
     $remaining = [long]$Policy.collector.projectedMaximumBytes - 4
     foreach ($entry in @($Payload.entries)) {
-        $scopeId = [string]$entry.scopeId
-        $scope = @($scopeStates | Where-Object scopeId -eq $scopeId)[0]
-        if ($null -eq $scope -or -not (Test-SoftwareInventoryEntry -Entry $entry -Policy $Policy)) {
-            if ($null -ne $scope) {
+        $scope = $null
+        if ($null -ne $entry -and $entry.PSObject.Properties['scopeId'] -and $entry.scopeId -is [string]) {
+            $scopeId = $entry.scopeId
+            $scope = $scopeStates | Where-Object scopeId -eq $scopeId | Select-Object -First 1
+        }
+        if ($null -eq $scope) {
+            foreach ($candidate in $scopeStates) {
+                if ($candidate.state -eq 'Complete') {
+                    $candidate.state='Malformed'
+                    $candidate.reasonCode='SOFTWARE.SOURCE_PAYLOAD_MALFORMED'
+                }
+            }
+            continue
+        }
+        # Reject every row of a denied or failed source before any row can
+        # replace the denial and admit a later registration from that source.
+        if ($scope.state -notin 'Complete','Partial','Malformed') { continue }
+        if (-not (Test-SoftwareInventoryEntry -Entry $entry -Policy $Policy)) {
+            if ($scope.state -eq 'Complete') {
                 $scope.state = 'Malformed'; $scope.reasonCode = 'SOFTWARE.SOURCE_ENTRY_MALFORMED'
             }
             continue
         }
         if (-not $counts.ContainsKey($scopeId)) { $counts[$scopeId] = 0 }
-        if ($scope.state -notin 'Complete','Partial','Malformed') { continue }
         $cost = 9216L + 2L * (1 + [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $entry -Depth 6 -Compress)))
         if ($cost -gt $remaining) {
             $scope.state = 'Partial'; $scope.reasonCode = 'SOFTWARE.TOTAL_EVIDENCE_BOUND_EXCEEDED'
@@ -850,7 +875,11 @@ if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 7 }
 try{
     $manager=[Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
     Add-PackageRows ($manager.FindPackages()) 'scope:software.msix.machine' 'MachineAllUsers'
-}catch{$state=Failure-State $_.Exception;Set-Scope $scopes 'scope:software.msix.machine' $state 'SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED'}
+}catch{
+    $state=Failure-State $_.Exception
+    $reason=if($state -eq 'Denied'){'SOFTWARE.ALL_USERS_ACCESS_DENIED'}else{'SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED'}
+    Set-Scope $scopes 'scope:software.msix.machine' $state $reason
+}
 if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 8 }
 
 $payload=[pscustomobject][ordered]@{

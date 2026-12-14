@@ -115,6 +115,47 @@ Assert-Equal 0 @($mismatchResult.scopeStates|Where-Object state -eq Complete).Co
 Assert-Equal 0 @($mismatchResult.entries).Count `
     'a contradictory raw source identity admits no registration evidence'
 
+# Exercise the release worker's exact exception mapping without activating
+# PackageManager. The all-users query must remain independent of user evidence.
+$helpers=$source.IndexOf('function New-Scope(')
+$helperEnd=$source.IndexOf('function Add-Entry(')
+$begin=$source.IndexOf('    Add-PackageRows ($manager.FindPackages())')
+$end=$source.IndexOf('if ($env:WINPCINFO_PROGRESS_PIPE) { Send-CollectorCheckpoint 8 }')
+if ($helpers -lt 0 -or $helperEnd -le $helpers -or $begin -lt 0 -or $end -le $begin) {
+    throw 'The package exception boundary changed.'
+}
+$allUsers=[scriptblock]::Create($source.Substring($helpers,$helperEnd-$helpers)+"`ntry{`n"+$source.Substring($begin,$end-$begin))
+foreach($case in 'Denied','Failed') {
+    $scope='scope:software.msix.machine'
+    $user=Get-Content -Raw (Join-Path $PSScriptRoot 'fixtures/software-inventory/adapter-msix.json')|ConvertFrom-Json
+    $sample=New-RawAdapterPayloadForTest $user
+    $scopes=$sample.scopeStates
+    $manager=[pscustomobject]@{Case=$case}
+    $manager|Add-Member ScriptMethod FindPackages {
+        if($this.Case -eq 'Denied'){throw [UnauthorizedAccessException]::new()}
+        throw [InvalidOperationException]::new()
+    }
+    function Add-PackageRows { throw 'Unexpected successful package query.' }
+    & $allUsers
+    $converted=ConvertFrom-SoftwareInventoryAdapterPayload $sample $policy
+    $final=ConvertTo-SoftwareInventoryAttemptPayload $converted $policy
+    $machine=$final.scopeStates|Where-Object scopeId -eq $scope
+    Assert-Equal $case $machine.state 'the all-users query preserves its precise source disposition'
+    $expected=if($case -eq 'Denied'){'SOFTWARE.ALL_USERS_ACCESS_DENIED'}else{'SOFTWARE.PACKAGE_ALL_USERS_SOURCE_FAILED'}
+    Assert-Equal $expected $machine.reasonCode 'a provider fault cannot imply an access denial'
+    Assert-Equal 7 @($final.scopeStates|Where-Object state -eq Complete).Count 'all independent scopes survive'
+    Assert-Equal 1 $final.entries.Count 'verified current-user package survives the machine query failure'
+    Assert-Equal 'AssessmentUser' $final.entries[0].registrationContext 'no inferred machine registration'
+}
+
+foreach ($bad in @($null,[pscustomobject]@{})) {
+    $sample=New-RawAdapterPayloadForTest @($user,$bad)
+    $converted=ConvertFrom-SoftwareInventoryAdapterPayload $sample $policy
+    $final=ConvertTo-SoftwareInventoryAttemptPayload $converted $policy
+    Assert-Equal 1 $final.entries.Count 'unidentifiable raw rows leave valid registrations intact'
+    Assert-Equal 0 @($final.scopeStates|Where-Object state -eq Complete).Count 'unknown raw scope cannot establish absence'
+}
+
 $gap = Invoke-SoftwareInventoryCollection -Policy $policy -Live `
     -AssessmentUserSid 'S-1-5-21-1-2-3-1001' `
     -ProcessContextOverride LocalSystem

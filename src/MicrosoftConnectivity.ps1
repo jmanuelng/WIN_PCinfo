@@ -46,6 +46,7 @@ function Get-MicrosoftConnectivityExecutionContext {
             supported=[bool]$selection.supported
             transportMode=[string]$selection.transportMode
             proxyState=[string]$selection.proxyState
+            proxyReason=if($selection.PSObject.Properties['proxyReason']){[string]$selection.proxyReason}else{''}
             proxyUri=if($null -ne $selection.proxy){$selection.proxy.Address.AbsoluteUri}else{$null}
         }
     }
@@ -910,6 +911,7 @@ function Resolve-MicrosoftConnectivityProxySelection {
 function Get-MicrosoftConnectivityProxySelection {
     param([Parameter(Mandatory)] [Uri] $EndpointUri)
     $settings = $null; $connections = $null
+    $reason='CONNECTIVITY.PROXY_SETTINGS_UNREADABLE'
     try {
         $settings = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
             'Software\Microsoft\Windows\CurrentVersion\Internet Settings', $false
@@ -919,37 +921,53 @@ function Get-MicrosoftConnectivityProxySelection {
         )
         if ($null -eq $settings) { throw 'Current-user proxy settings are unavailable.' }
         $proxyEnabled=$settings.GetValue('ProxyEnable',0)
-        $proxyServer=$settings.GetValue('ProxyServer',$null)
-        $proxyOverride=$settings.GetValue('ProxyOverride',$null)
-        $autoUrl=$settings.GetValue('AutoConfigURL',$null)
+        $literal=[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+        $proxyServer=$settings.GetValue('ProxyServer',$null,$literal)
+        $proxyOverride=$settings.GetValue('ProxyOverride',$null,$literal)
+        $autoUrl=$settings.GetValue('AutoConfigURL',$null,$literal)
+        if($null -eq $connections){throw 'Connection settings are unavailable.'}
+        $blob=$connections.GetValue('DefaultConnectionSettings',$null)
+        if($null -eq $blob){throw 'Connection settings are unavailable.'}
+        $reason='CONNECTIVITY.PROXY_SETTINGS_MALFORMED'
         if($proxyEnabled -isnot [int] -or $proxyEnabled -notin @(0,1)){
             throw 'Malformed Windows proxy enable value.'
         }
         foreach($value in @($proxyServer,$proxyOverride,$autoUrl)){
-            if($null -ne $value -and $value -isnot [string]){throw 'Malformed Windows proxy text.'}
+            if($null -ne $value -and ($value -isnot [string] -or $value -match '%[^%]+%')){
+                throw 'Malformed Windows proxy text.'
+            }
         }
-        $blob = if ($null -eq $connections) { $null } else {
-            ,$connections.GetValue('DefaultConnectionSettings', $null)
-        }
-        $automatic = -not [string]::IsNullOrWhiteSpace($autoUrl)
-        if($null -ne $blob -and ($blob -isnot [byte[]] -or $blob.Length -le 8 -or $blob.Length -gt 16384)){
+        if($blob -isnot [byte[]] -or $blob.Length -lt 12 -or $blob.Length -gt 16384){
             throw 'Malformed Windows connection settings.'
         }
-        if ($blob -is [byte[]] -and $blob.Length -gt 8) {
-            # INTERNET_PER_CONN_OPTION flags are stored at byte offset eight;
-            # bits 0x04 and 0x08 request PAC URL or automatic discovery.
-            $automatic = $automatic -or (($blob[8] -band 0x0c) -ne 0)
+        # Read the whole flags DWORD. Unknown modes cannot authorize a direct route.
+        $flags=[BitConverter]::ToUInt32($blob,8)
+        if($flags -eq 0 -or $flags -gt 15){throw 'Unknown Windows proxy flags.'}
+        $scriptConfigured=($flags -band 4) -or -not [string]::IsNullOrWhiteSpace($autoUrl)
+        $discovery=($flags -band 8) -ne 0
+        if($scriptConfigured -or $discovery){
+            $reason=if($scriptConfigured -and $discovery){'CONNECTIVITY.PROXY_SCRIPT_AND_AUTODETECT'}
+                elseif($scriptConfigured){'CONNECTIVITY.PROXY_SCRIPT'}
+                else{'CONNECTIVITY.PROXY_AUTODETECT'}
+            throw 'Automatic proxy resolution is outside the approved probe.'
         }
-        Resolve-MicrosoftConnectivityProxySelection -EndpointUri $EndpointUri `
+        if([bool]($flags -band 2) -ne [bool]$proxyEnabled){
+            $reason='CONNECTIVITY.PROXY_SETTINGS_CONFLICT'
+            throw 'Inconsistent Windows proxy settings.'
+        }
+        $reason='CONNECTIVITY.PROXY_STATIC_UNSUPPORTED'
+        $route=Resolve-MicrosoftConnectivityProxySelection -EndpointUri $EndpointUri `
             -ProxyEnabled ($proxyEnabled -eq 1) `
             -ProxyServer $proxyServer `
             -ProxyOverride $proxyOverride `
-            -AutomaticConfigurationPresent $automatic
+            -AutomaticConfigurationPresent $false
+        if(-not $route.supported){throw 'Unsupported static proxy route.'}
+        $route
     }
     catch {
         [pscustomobject]@{
             supported = $false; transportMode = 'Indeterminate'
-            proxyState = 'Unavailable'; proxy = $null
+            proxyState = 'Unavailable'; proxy = $null; proxyReason = $reason
         }
     }
     finally {
@@ -1109,6 +1127,7 @@ function Invoke-MicrosoftConnectivityLiveProbe {
     param([Parameter(Mandatory)] $Policy,$ConnectivityContext,[string]$ContextDigest)
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $results = [Collections.Generic.List[object]]::new()
+    $routeReasons = [Collections.Generic.List[string]]::new()
     $requestCount = 0
     foreach ($endpoint in @($Policy.endpoints)) {
         $item = New-MicrosoftConnectivityEndpointResult -Endpoint $endpoint -TransportMode Direct
@@ -1171,6 +1190,13 @@ function Invoke-MicrosoftConnectivityLiveProbe {
             }
             $item.transportMode = [string] $selection.transportMode
             $item.proxyState = [string] $selection.proxyState
+            if (-not $selection.supported -and $route.PSObject.Properties['proxyReason'] -and
+                $route.proxyReason -cin @('CONNECTIVITY.PROXY_SCRIPT_AND_AUTODETECT','CONNECTIVITY.PROXY_SCRIPT',
+                    'CONNECTIVITY.PROXY_AUTODETECT','CONNECTIVITY.PROXY_SETTINGS_CONFLICT',
+                    'CONNECTIVITY.PROXY_SETTINGS_MALFORMED','CONNECTIVITY.PROXY_SETTINGS_UNREADABLE',
+                    'CONNECTIVITY.PROXY_STATIC_UNSUPPORTED')) {
+                $routeReasons.Add($route.proxyReason)
+            }
             # A static proxy may reach the service when direct DNS/TCP/TLS is
             # blocked. Direct HTTP requires the completed direct prerequisites.
             if ([bool] $selection.supported -and
@@ -1219,6 +1245,11 @@ function Invoke-MicrosoftConnectivityLiveProbe {
         $input = $scopeInputs[[string] $scope.scopeId]
         $disposition = Get-MicrosoftConnectivityScopeDisposition `
             -States @($input[0]) -CompletedStates @($input[1])
+        # Attribute a shared cause only when every approved target reached that decision.
+        if ($scope.scopeId -eq 'scope:connectivity.proxy' -and $routeReasons.Count -eq $results.Count -and
+            @($routeReasons | Select-Object -Unique).Count -eq 1) {
+            $disposition.reason = $routeReasons[0]
+        }
         New-MicrosoftConnectivityScopeState -ScopeId ([string] $scope.scopeId) `
             -State ([string] $disposition.state) -ReasonCode ([string] $disposition.reason)
     }

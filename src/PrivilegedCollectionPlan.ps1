@@ -448,6 +448,8 @@ public sealed class WinPCInfoUserRightSnapshot
 
 public static class WinPCInfoEffectivePolicyNativeSource
 {
+    // LsaEnumerateAccountsWithUserRight requires both read rights.
+    private const uint POLICY_VIEW_LOCAL_INFORMATION = 0x00000001;
     private const uint POLICY_LOOKUP_NAMES = 0x00000800;
     private const int STATUS_SUCCESS = 0;
     private const int STATUS_NO_MORE_ENTRIES = unchecked((int)0x8000001A);
@@ -512,7 +514,7 @@ public static class WinPCInfoEffectivePolicyNativeSource
     [DllImport("Advapi32.dll")]
     private static extern int LsaEnumerateAccountsWithUserRight(
         IntPtr policyHandle, ref LSA_UNICODE_STRING userRight,
-        out IntPtr buffer, out ulong countReturned);
+        out IntPtr buffer, out uint countReturned);
     [DllImport("Advapi32.dll")]
     private static extern int LsaNtStatusToWinError(int status);
     [DllImport("Advapi32.dll")]
@@ -607,7 +609,7 @@ public static class WinPCInfoEffectivePolicyNativeSource
         if (rightIndex < 0) throw new InvalidOperationException("The user right is not release-cataloged.");
         var attributes = new LSA_OBJECT_ATTRIBUTES { Length = Marshal.SizeOf<LSA_OBJECT_ATTRIBUTES>() };
         IntPtr policy;
-        ThrowStatus(LsaOpenPolicy(IntPtr.Zero, ref attributes, POLICY_LOOKUP_NAMES, out policy), "LsaOpenPolicy");
+        ThrowStatus(LsaOpenPolicy(IntPtr.Zero, ref attributes, POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION, out policy), "LsaOpenPolicy");
         try
         {
             IntPtr text = Marshal.StringToHGlobalUni(names[rightIndex]);
@@ -618,16 +620,16 @@ public static class WinPCInfoEffectivePolicyNativeSource
                     Buffer=text, Length=checked((ushort)(names[rightIndex].Length * 2)),
                     MaximumLength=checked((ushort)((names[rightIndex].Length + 1) * 2))
                 };
-                ulong count;
+                uint count;
                 int status = LsaEnumerateAccountsWithUserRight(policy, ref right, out buffer, out count);
                 if (status == STATUS_NO_MORE_ENTRIES)
                     return new WinPCInfoUserRightSnapshot { CatalogId=ids[rightIndex], DirectSids=Array.Empty<string>(), BoundExceeded=false };
                 ThrowStatus(status, "LsaEnumerateAccountsWithUserRight");
-                bool boundExceeded = count > (ulong)maximumPrincipals;
-                ulong admittedCount = Math.Min(count, (ulong)maximumPrincipals);
+                bool boundExceeded = count > (uint)maximumPrincipals;
+                uint admittedCount = Math.Min(count, (uint)maximumPrincipals);
                 var sids = new List<string>();
                 int size = Marshal.SizeOf<LSA_ENUMERATION_INFORMATION>();
-                for (ulong index = 0; index < admittedCount; index++)
+                for (uint index = 0; index < admittedCount; index++)
                 {
                     var item = Marshal.PtrToStructure<LSA_ENUMERATION_INFORMATION>(IntPtr.Add(buffer, checked((int)index * size)));
                     if (item.Sid == IntPtr.Zero) throw new InvalidOperationException("A user-right SID is missing.");
@@ -891,6 +893,7 @@ function Get-WorkerAccessState {
     $providerCode = ''
     $cursor = $exception
     while ($null -ne $cursor -and [string]::IsNullOrWhiteSpace($providerCode)) {
+        if ($cursor -is [ComponentModel.Win32Exception] -and $cursor.NativeErrorCode -eq 5) { return 'Denied' }
         if ($cursor.PSObject.Properties['NativeErrorCode']) {
             $providerCode = [string]$cursor.NativeErrorCode
         }
@@ -1687,7 +1690,12 @@ function Get-LiveEffectivePolicyResult {
             if($snapshot.BoundExceeded){$rightBoundExceeded=$true}
         } catch {$state=Get-WorkerAccessState $_;$result.userRights[$index].state=$state;$rightGap=$true}
     }
-    if($rightGap){Set-EffectivePolicyScopeState $result @(11) Partial 'POLICY.USER_RIGHTS_INCOMPLETE'}
+    if($rightGap){
+        $denials=@($result.userRights | Where-Object state -eq 'Denied').Count
+        if($denials -eq $result.userRights.Count){Set-EffectivePolicyScopeState $result @(11) Denied 'POLICY.USER_RIGHTS_DENIED'}
+        elseif($denials){Set-EffectivePolicyScopeState $result @(11) Partial 'POLICY.USER_RIGHTS_PARTIAL_DENIAL'}
+        else{Set-EffectivePolicyScopeState $result @(11) Partial 'POLICY.USER_RIGHTS_INCOMPLETE'}
+    }
     elseif($rightBoundExceeded){Set-EffectivePolicyScopeState $result @(11) Partial 'POLICY.USER_RIGHTS_EVIDENCE_BOUND_EXCEEDED'}
     else{Set-EffectivePolicyScopeState $result @(11) Complete ''}
     $optionDefinitions=@(
@@ -1846,7 +1854,9 @@ function Get-LiveEffectivePolicyResult {
             try {$rawValue=if($null -eq $key){$null}else{$key.GetValue([string]$definition.valueName,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)}}finally{if($null -ne $key){$key.Dispose()}}
             if($null -eq $rawValue){
                 $result.smartScreenSignals[$definition.signalIndex].state='Unavailable'
-                $smartScreenScopeState[$definition.scopeIndex]+=,[ordered]@{state='Unavailable';reasonCode="$($definition.reasonPrefix)_UNAVAILABLE"}
+                # Absent policy signals prove neither disabled protection nor runtime enforcement.
+                $missing=if($null -eq $key){'KEY_ABSENT'}else{'VALUE_ABSENT'}
+                $smartScreenScopeState[$definition.scopeIndex]+=,[ordered]@{state='Unavailable';reasonCode="$($definition.reasonPrefix)_$missing"}
                 continue
             }
             $normalizedValue = if([string]$definition.valueType -eq 'Boolean'){
@@ -1872,7 +1882,7 @@ function Get-LiveEffectivePolicyResult {
         $entries=@($smartScreenScopeState[$scopeIndex])
         if(@($entries|Where-Object state -eq 'Complete').Count -eq $entries.Count){
             Set-EffectivePolicyScopeState $result @($scopeIndex) Complete ''
-        } elseif(@($entries|ForEach-Object {[string]$_.state}|Select-Object -Unique).Count -eq 1){
+        } elseif(@($entries|ForEach-Object {[string]$_.reasonCode}|Select-Object -Unique).Count -eq 1){
             Set-EffectivePolicyScopeState $result @($scopeIndex) ([string]$entries[0].state) ([string]$entries[0].reasonCode)
         } else {
             Set-EffectivePolicyScopeState $result @($scopeIndex) Partial 'POLICY.SMARTSCREEN_INCOMPLETE'
@@ -2116,6 +2126,7 @@ function Get-LiveEffectivePolicyResult {
     # finite ADMX Service policy mappings. They are configured signals; missing
     # values prove neither defaults nor effective authentication.
     $winrmAuthStates=[Collections.Generic.List[string]]::new()
+    $absentAuthValues=0
     foreach($definition in @(
         @{valueName='AllowUnencryptedTraffic';target='allowUnencrypted';scopeIndex=35},
         @{valueName='AllowBasic';target='basicAuthentication';scopeIndex=36},
@@ -2123,32 +2134,35 @@ function Get-LiveEffectivePolicyResult {
         @{valueName='AllowNegotiate';target='negotiateAuthentication';scopeIndex=36},
         @{valueName='AllowCredSSP';target='credSspAuthentication';scopeIndex=36}
     )){
-        $state='Complete'
+        $state='Complete';$absent=$false
         try {
             $key=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Policies\Microsoft\Windows\WinRM\Service',$false)
             try {$raw=if($null -eq $key){$null}else{$key.GetValue([string]$definition.valueName,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)}}finally{if($null -ne $key){$key.Dispose()}}
             $value=Convert-EffectivePolicyRegistryBooleanValue -Value $raw
-            if($null -eq $raw){$state='Unavailable'}
+            if($null -eq $raw){$state='Unavailable';$absent=$true}
             elseif($null -eq $value){$state='Malformed'}
             else{$result.winrmState.([string]$definition.target)=$value}
         } catch {$state=Get-PlatformFailureState $_}
         if($definition.scopeIndex -eq 35){
-            Set-EffectivePolicyScopeState $result @(35) $state $(if($state -eq 'Complete'){''}else{"POLICY.WINRM_POLICY_$($state.ToUpperInvariant())"})
-        }else{$winrmAuthStates.Add($state)}
+            Set-EffectivePolicyScopeState $result @(35) $state $(if($state -eq 'Complete'){''}elseif($absent){'POLICY.WINRM_POLICY_ABSENT'}else{"POLICY.WINRM_POLICY_$($state.ToUpperInvariant())"})
+        }else{
+            $winrmAuthStates.Add($state)
+            if($absent){$absentAuthValues++}
+        }
     }
     # Installed service code maps ConfigSetting 0x7DD to this Registry64 DWORD.
     # Read the explicit normal service configuration, never client auth or mappings.
     $state='Complete'
     try {
         $raw=Read-WinrmConfigurationDword 'SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Service' 'auth_certificate'
-        if($null -eq $raw){$state='Unavailable'}
+        if($null -eq $raw){$state='Unavailable';$absentAuthValues++}
         elseif($raw -notin @(0,1)){$state='Malformed'}
         else{$result.winrmState.certificateAuthentication=($raw -ne 0)}
     } catch {$state=Get-PlatformFailureState $_}
     $winrmAuthStates.Add($state)
     $authStates=@($winrmAuthStates|Select-Object -Unique)
     $authState=if($authStates.Count -eq 1){[string]$authStates[0]}else{'Partial'}
-    Set-EffectivePolicyScopeState $result @(36) $authState $(if($authState -eq 'Complete'){''}else{"POLICY.WINRM_AUTH_CONFIG_$($authState.ToUpperInvariant())"})
+    Set-EffectivePolicyScopeState $result @(36) $authState $(if($authState -eq 'Complete'){''}elseif($absentAuthValues -eq $winrmAuthStates.Count){'POLICY.WINRM_AUTH_VALUES_ABSENT'}else{"POLICY.WINRM_AUTH_CONFIG_$($authState.ToUpperInvariant())"})
     # Bounded reads of explicit local listener records, not the effective
     # listener set (policy/compatibility/default expansion and runtime are unknown).
     # Concurrent changes can reorder records; this is never a consistent snapshot.
@@ -2157,7 +2171,8 @@ function Get-LiveEffectivePolicyResult {
     try {
         $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
         $key=$base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener',$false)
-        if($null -ne $key){
+        if($null -eq $key){$reason='POLICY.WINRM_LISTENER_KEY_ABSENT'}
+        else{
             if($key.SubKeyCount -gt 32){$state='Constrained';$reason='POLICY.WINRM_LISTENER_CONFIG_BOUND'}
             else {
                 $names=[Collections.Generic.List[string]]::new(32)
@@ -2177,7 +2192,8 @@ function Get-LiveEffectivePolicyResult {
                     $names.Add([string]::new($nameBuffer,0,[int]$nameLength))
                 }
                 if($overflow){$state='Constrained';$reason='POLICY.WINRM_LISTENER_CONFIG_BOUND'}
-                elseif($names.Count -gt 0){
+                elseif($names.Count -eq 0){$reason='POLICY.WINRM_LISTENER_LIST_EMPTY'}
+                else{
                     $ports=[Collections.Generic.List[int]]::new()
                     $transports=[Collections.Generic.List[string]]::new()
                     $enabledStates=[Collections.Generic.List[bool]]::new()

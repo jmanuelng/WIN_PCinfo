@@ -84,6 +84,8 @@ function Assert-SoftwareSourceReport {
     if($Scenario -eq 'Withdrawn'){Assert-Equal 21 @($annotations|Where-Object outcome -eq Unrecognized).Count 'withdrawn catalog identity cannot recognize current inventory'}
     Assert-Equal $true ($Html.Contains('注册应用') -and $Html.Contains('release-2026+任意')) 'protected HTML preserves Unicode names and arbitrary versions'
     if($Scenario -eq 'DeniedUser'){Assert-Equal 2 @($coverage|Where-Object { $_.scopeId -like 'scope:software.registry.assessment-user.*' -and $_.state -eq 'Denied' }).Count 'inaccessible user registry views are explicitly denied'}
-    if($Scenario -eq 'DeniedAllUsers'){Assert-Equal 'Denied' ($coverage|Where-Object scopeId -eq 'scope:software.msix.machine').state 'all-user package denial does not erase current-user packages'}
+    if($Scenario -eq 'DeniedAllUsers'){
+        Assert-Equal 'SOFTWARE.ALL_USERS_ACCESS_DENIED' ($coverage|Where-Object scopeId -eq 'scope:software.msix.machine').reasonCode 'independent all-users permission result'
+        Assert-Equal 'Denied' ($coverage|Where-Object scopeId -eq 'scope:software.msix.machine').state 'all-user package denial does not erase current-user packages'}
     if($Scenario -in @('MsiDenied','MsiCompilerDenied')){Assert-Equal 2 @($coverage|Where-Object { $_.scopeId -like 'scope:software.msi.*' -and $_.state -eq 'Denied' }).Count 'MSI source denial remains confined to MSI scopes'}
 }
