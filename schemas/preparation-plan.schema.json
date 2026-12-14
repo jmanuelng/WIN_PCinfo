@@ -39,7 +39,7 @@
         "kind": "win-pcinfo.microsoft-connectivity-policy",
         "contractVersion": "1.0.0",
         "release": "2.0.0-preview.1",
-        "catalogVersion": "2026-08-14",
+        "catalogVersion": "2026-12-13",
         "preparationContext": {
           "source": "ActiveInterfaceDnsAddressesAndCurrentUserStaticProxy",
           "maximumInterfaces": 64,
@@ -60,8 +60,8 @@
           "networkBehavior": "MicrosoftConnectivityEnabled",
           "executable": "InProcessDotNet",
           "dependency": "BuiltInDotNet",
-          "deadlineMilliseconds": 45000,
-          "maximumEndpoints": 3,
+          "deadlineMilliseconds": 300000,
+          "maximumEndpoints": 6,
           "maximumAddressesPerEndpoint": 8,
           "maximumCertificateChainElements": 8,
           "maximumHeaderEntries": 32,
@@ -95,7 +95,10 @@
               "url": "https://learn.microsoft.com/en-us/intune/device-enrollment/windows/create-cname-autodiscovery",
               "reviewedOn": "2026-08-14",
               "limitation": "This generic Microsoft target does not validate an organization's tenant-specific EnterpriseEnrollment CNAME."
-            }
+            },
+            "serviceGroup": "Intune",
+            "purpose": "Enrollment discovery",
+            "purposeEs": "Detección de inscripción"
           },
           {
             "endpointId": "endpoint:microsoft.entra-device-registration",
@@ -117,7 +120,10 @@
               "url": "https://learn.microsoft.com/en-us/intune/device-enrollment/windows/create-cname-autodiscovery",
               "reviewedOn": "2026-08-14",
               "limitation": "This generic Microsoft target does not validate an organization's tenant-specific EnterpriseRegistration CNAME."
-            }
+            },
+            "serviceGroup": "Microsoft Entra",
+            "purpose": "Device registration",
+            "purposeEs": "Registro de dispositivos"
           },
           {
             "endpointId": "endpoint:microsoft.identity-security-common",
@@ -139,7 +145,85 @@
               "url": "https://learn.microsoft.com/en-us/defender-endpoint/standard-device-connectivity-urls-commercial",
               "reviewedOn": "2026-08-14",
               "limitation": "This shared endpoint does not prove tenant authorization, Defender onboarding, regional service reachability, or product health."
-            }
+            },
+            "serviceGroup": "Microsoft Entra",
+            "purpose": "Shared sign-in",
+            "purposeEs": "Inicio de sesión compartido"
+          },
+          {
+            "endpointId": "endpoint:microsoft.m365-exchange",
+            "service": "Microsoft365ExchangeOnline",
+            "dnsName": "outlook.office.com",
+            "uri": "https://outlook.office.com/",
+            "port": 443,
+            "transportModes": [
+              "Direct",
+              "WindowsProxy"
+            ],
+            "http": {
+              "method": "HEAD",
+              "maximumResponseBodyBytes": 0,
+              "maximumHeaderBytes": 16384,
+              "maximumRedirects": 0
+            },
+            "source": {
+              "url": "https://learn.microsoft.com/en-us/microsoft-365/enterprise/urls-and-ip-address-ranges",
+              "reviewedOn": "2026-12-13",
+              "limitation": "A response from the Outlook entry point does not establish mailbox access or mail delivery."
+            },
+            "serviceGroup": "Microsoft 365",
+            "purpose": "Exchange Online",
+            "purposeEs": "Exchange Online"
+          },
+          {
+            "endpointId": "endpoint:microsoft.m365-apps-cdn",
+            "service": "Microsoft365AppsDelivery",
+            "dnsName": "officecdn.microsoft.com",
+            "uri": "https://officecdn.microsoft.com/",
+            "port": 443,
+            "transportModes": [
+              "Direct",
+              "WindowsProxy"
+            ],
+            "http": {
+              "method": "HEAD",
+              "maximumResponseBodyBytes": 0,
+              "maximumHeaderBytes": 16384,
+              "maximumRedirects": 0
+            },
+            "source": {
+              "url": "https://learn.microsoft.com/en-us/microsoft-365/enterprise/urls-and-ip-address-ranges",
+              "reviewedOn": "2026-12-13",
+              "limitation": "A response from the CDN root does not prove that an application can be installed or updated."
+            },
+            "serviceGroup": "Microsoft 365 Apps",
+            "purpose": "Office delivery CDN",
+            "purposeEs": "CDN de distribución de Office"
+          },
+          {
+            "endpointId": "endpoint:microsoft.defender-portal",
+            "service": "MicrosoftDefenderPortal",
+            "dnsName": "security.microsoft.com",
+            "uri": "https://security.microsoft.com/",
+            "port": 443,
+            "transportModes": [
+              "Direct",
+              "WindowsProxy"
+            ],
+            "http": {
+              "method": "HEAD",
+              "maximumResponseBodyBytes": 0,
+              "maximumHeaderBytes": 16384,
+              "maximumRedirects": 0
+            },
+            "source": {
+              "url": "https://learn.microsoft.com/en-us/microsoft-365/enterprise/urls-and-ip-address-ranges",
+              "reviewedOn": "2026-12-13",
+              "limitation": "The portal does not test Defender for Endpoint sensor traffic, onboarding or tenant reporting."
+            },
+            "serviceGroup": "Microsoft Defender",
+            "purpose": "Defender portal",
+            "purposeEs": "Portal de Defender"
           }
         ],
         "scopes": [
@@ -226,7 +310,7 @@
             "executable": "InProcessPowerShell",
             "dependency": "None",
             "deadlineMilliseconds": 250,
-            "maximumEndpoints": 3,
+            "maximumEndpoints": 6,
             "maximumResultUtf8Bytes": 4096,
             "maximumAttempts": 1,
             "mayPrompt": false,
@@ -245,7 +329,7 @@
             "executable": "InProcessDotNet",
             "dependency": "BuiltInDotNet",
             "deadlineMilliseconds": 5000,
-            "maximumEndpoints": 3,
+            "maximumEndpoints": 6,
             "maximumAddressesPerEndpoint": 8,
             "maximumResultUtf8Bytes": 4096,
             "maximumAttempts": 1,
@@ -265,7 +349,7 @@
             "executable": "InProcessDotNet",
             "dependency": "BuiltInDotNet",
             "deadlineMilliseconds": 5000,
-            "maximumEndpoints": 3,
+            "maximumEndpoints": 6,
             "maximumResultUtf8Bytes": 4096,
             "maximumAttempts": 1,
             "mayPrompt": false,
@@ -284,7 +368,7 @@
             "executable": "InProcessDotNet",
             "dependency": "BuiltInDotNet",
             "deadlineMilliseconds": 5000,
-            "maximumEndpoints": 3,
+            "maximumEndpoints": 6,
             "maximumCertificateChainElements": 8,
             "maximumResultUtf8Bytes": 4096,
             "maximumAttempts": 1,
@@ -304,7 +388,7 @@
             "executable": "InProcessDotNet",
             "dependency": "BuiltInDotNet",
             "deadlineMilliseconds": 5000,
-            "maximumEndpoints": 3,
+            "maximumEndpoints": 6,
             "maximumCertificateChainElements": 8,
             "maximumChainStatusCodes": 8,
             "maximumResultUtf8Bytes": 4096,
@@ -325,7 +409,7 @@
             "executable": "InProcessDotNet",
             "dependency": "CurrentUserRegistryAndBuiltInDotNet",
             "deadlineMilliseconds": 5000,
-            "maximumEndpoints": 3,
+            "maximumEndpoints": 6,
             "maximumProxyServerUtf8Bytes": 2048,
             "maximumProxyOverrideUtf8Bytes": 4096,
             "maximumProxyOverrideEntries": 32,
@@ -347,7 +431,7 @@
             "executable": "InProcessDotNet",
             "dependency": "BuiltInDotNet",
             "deadlineMilliseconds": 5000,
-            "maximumEndpoints": 3,
+            "maximumEndpoints": 6,
             "maximumHeaderEntries": 32,
             "maximumResponseBodyBytes": 0,
             "maximumRedirects": 0,

@@ -192,6 +192,23 @@ function Test-ConsoleReportBinding {
         try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
         finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
 
+        # Reconstruct the frozen, three-target preview for verification only.
+        # It can never supply destinations for the preparation or live probe.
+        $previous = $inputs.MicrosoftConnectivityPolicy
+        $previous.catalogVersion = '2026-08-14'
+        $previous.collector.deadlineMilliseconds = 45000
+        $previous.collector.maximumEndpoints = 3
+        foreach ($op in $previous.operations) {
+            if ($op.maximumEndpoints -eq 6) { $op.maximumEndpoints = 3 }
+        }
+        $previous.endpoints = @($previous.endpoints[0..2])
+        foreach ($target in $previous.endpoints) {
+            foreach ($key in 'serviceGroup','purpose','purposeEs') { $target.PSObject.Properties.Remove($key) }
+        }
+        $expected = New-DeviceReadinessReportBytes -Record $Record -ConsoleReportLanguage $Language @inputs
+        try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
+        finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
+
         # The render digest includes offline timings. Reconstruct the previous
         # signed definitions only on these fresh, view-only policy copies.
         # Require the entire historical projection to match byte for byte.
@@ -353,7 +370,7 @@ article summary .badge{margin-right:.5rem}
 '@
 }
 function New-ConsoleReportHtml {
-    param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')]$Language)
+    param([Parameter(Mandatory)]$Record,[string]$TechnicalHtml,[ValidateSet('en','es')][string]$Language,$ServicePolicy)
 
     function Label([string]$English,[string]$Spanish) {
         if ($Language -eq 'es') { $Spanish } else { $English }
@@ -424,6 +441,73 @@ function New-ConsoleReportHtml {
             if ($item.value -eq 'Succeeded') { $completedHttp++ }
         }
     }
+    # Join only observations for the same endpoint subject. The frozen
+    # catalog supplies labels, never evidence for an unobserved service.
+    $serviceRows = [Collections.Generic.List[string]]::new()
+    $serviceLabels = @{}
+    $skippedHttp = 0
+    $missingProxy = 0
+    $bySubject = @{}
+    $byEndpoint = @{}
+    $serviceView = $null -ne $ServicePolicy -and $ServicePolicy.catalogVersion -ne '2026-08-14' -and
+        $mode -eq 'MicrosoftConnectivityEnabled'
+    if ($serviceView) {
+        foreach ($item in $Record.observations) {
+            if ($item.fieldId -notlike 'field:connectivity.*' -or $item.valueState -ne 'ObservedValue') { continue }
+            $sid = [string]$item.subjectId
+            if (!$bySubject.ContainsKey($sid)) { $bySubject[$sid] = @{} }
+            $key = $item.fieldId.Substring('field:connectivity.'.Length)
+            $bySubject[$sid][$key] = [string]$item.value
+            if ($key -eq 'endpoint-id') { $byEndpoint[[string]$item.value] = $sid }
+        }
+        function StageValue($Value) {
+            switch ($Value) {
+                'Succeeded' { Label 'Succeeded' 'Correcto' }
+                'Trusted' { Label 'Trusted' 'De confianza' }
+                'Used' { Label 'Via proxy' 'Con proxy' }
+                'Bypassed' { Label 'Direct' 'Directa' }
+                'Unavailable' { Label 'Unavailable' 'No disponible' }
+                'NotAttempted' { Label 'Not attempted' 'Sin intentar' }
+                'RedirectRejected' { Label 'Redirect not followed' 'Redirección sin seguir' }
+                'Blocked' { Label 'Blocked' 'Bloqueado' }
+                'Failed' { Label 'Failed' 'Error' }
+                'TimedOut' { Label 'Timed out' 'Tiempo agotado' }
+                default { ShowValue $Value }
+            }
+        }
+        foreach ($family in @('Microsoft 365','Microsoft Entra','Microsoft 365 Apps','Intune','Microsoft Defender')) {
+            foreach ($target in $ServicePolicy.endpoints) {
+                if ($target.serviceGroup -cne $family -or !$byEndpoint.ContainsKey($target.endpointId)) { continue }
+                $sid = $byEndpoint[$target.endpointId]
+                $data = $bySubject[$sid]
+                if ($data['service'] -cne $target.service) { throw 'Unexpected service identity.' }
+                $purpose = Label $target.purpose $target.purposeEs
+                $serviceLabels[$sid] = "$family · $purpose · $($target.dnsName)"
+                $httpValue = StageValue $data['http.state']
+                if ($data['http.status-code']) { $httpValue += ' (' + (Enc $data['http.status-code']) + ')' }
+                if ($data['http.state'] -eq 'NotAttempted') {
+                    $skippedHttp++
+                    if ($data['proxy.state'] -eq 'Unavailable' -and $data['tls.state'] -eq 'Succeeded') { $missingProxy++ }
+                }
+                $serviceRows.Add(
+                    '<tr><th scope="row"><strong>' + (Enc $family) + '</strong><br>' + (Enc $purpose) +
+                    '<br><small>' + (Enc $target.dnsName) + '</small></th><td>DNS · ' + (StageValue $data['dns.state']) +
+                    '<br>TCP · ' + (StageValue $data['tcp.state']) + '<br>TLS · ' + (StageValue $data['tls.state']) +
+                    '<br>' + (Label 'Chain' 'Cadena') + ' · ' + (StageValue $data['certificate-chain.state']) +
+                    '</td><td>Proxy · ' + (StageValue $data['proxy.state']) + '<br>HTTP · ' + $httpValue + '</td></tr>')
+            }
+        }
+    }
+    $httpSummary = "$network."
+    if ($http) {
+        $attempted = $http - $skippedHttp
+        $httpSummary = if ($attempted) { "$network · HTTP $completedHttp/$attempted $(Label 'succeeded' 'correctas')." }
+            else { "$network · $(Label 'HTTP not attempted.' 'Sin intentos HTTP.')" }
+        if ($skippedHttp) {
+            $httpSummary += " $skippedHttp $(Label 'skipped.' 'omitidas.')"
+        }
+    }
+
     $denied = @($Record.coverage | Where-Object state -eq 'Denied').Count
     $gaps = @($Record.coverage | Where-Object state -notin @('Complete','NotApplicable')).Count
     $heading = if ($native) { Label 'Keep the Entra join. Verify management.' 'Conservar la unión a Entra y validar la administración' }
@@ -520,6 +604,9 @@ function New-ConsoleReportHtml {
         }
         $subject = $item.subjectId -replace '^subject:', ''
         $family,$field = $key -split '\.(?=[^.]+$)',2
+        if ($serviceLabels.ContainsKey($item.subjectId)) {
+            $subject = $serviceLabels[$item.subjectId] + ' · ' + $subject
+        }
         $group = $family + ' · ' + $subject
         if (-not $panel.groups.Contains($group)) {
             $panel.groups[$group] = [Collections.Generic.List[string]]::new()
@@ -594,7 +681,7 @@ function New-ConsoleReportHtml {
     function EvidencePanel([int]$Index) {
         $panel = $panels[$Index]
         $blocks = foreach ($group in $panel.groups.Keys) {
-            '<tbody><tr><th colspan="3" scope="rowgroup">' + (Readable (($group -split ' · ')[0])) + ' · ' + (Enc (($group -split ' · ')[1])) + '</th></tr>' +
+            '<tbody><tr><th colspan="3" scope="rowgroup">' + (Readable (($group -split ' · ')[0])) + ' · ' + (Enc (($group -split ' · ',2)[1])) + '</th></tr>' +
                 ($panel.groups[$group] -join '') + '</tbody>'
         }
         $observations = if ($blocks) {
@@ -618,6 +705,18 @@ function New-ConsoleReportHtml {
             ' · ' + $panel.count + '</a><a href="#checks' + $Index + '">' + (Label 'Incomplete scopes' 'Ámbitos incompletos') +
             ' · ' + $panel.gaps + '</a><a href="#advice' + $Index + '">' + (Label 'Interpretation and next steps' 'Interpretación y próximos pasos') + '</a></div>'
         $jump
+        if ($Index -eq 7 -and $serviceRows.Count) {
+            '<h3>' + (Label 'Microsoft services' 'Servicios de Microsoft') + ' · ' +
+                (Label 'Standard user' 'Usuario estándar') + ' · ' + (Enc $ServicePolicy.catalogVersion) + '</h3>'
+            '<div class="sheet"><table id="services"><thead><tr><th>' + (Label 'Service and destination' 'Servicio y destino') +
+                '</th><th>' + (Label 'Direct connection' 'Conexión directa') +
+                '</th><th>' + (Label 'Windows route and HTTP' 'Ruta de Windows y HTTP') +
+                '</th></tr></thead><tbody>' + ($serviceRows -join '') + '</tbody></table></div>'
+            if ($missingProxy) {
+                '<p class="note gap">' + (Label 'HTTP skipped where the Windows proxy route could not be confirmed. Automatic discovery and proxy scripts are not run.' 'Se omitió HTTP donde no se pudo confirmar la ruta del proxy de Windows. No se ejecutan la detección automática ni los scripts de proxy.') + '</p>'
+            }
+            '<p class="note">' + (Label 'Each row covers one destination. A portal response cannot verify SYSTEM access, Defender sensor reporting, enrollment or application delivery.' 'Cada fila cubre un destino. Una respuesta del portal no confirma el acceso de SYSTEM, los informes del sensor de Defender, la inscripción ni la distribución de aplicaciones.') + '</p>'
+        }
         if ($Index -eq 5) {
             foreach ($finding in $Record.findings) {
                 if ($finding.PSObject.Properties['reasonCode'] -and $finding.reasonCode -eq 'FINDING.SOFTWARE_RULE_TIMED_OUT') {
@@ -698,9 +797,9 @@ function New-ConsoleReportHtml {
             (Label 'Security operations' 'Operaciones de seguridad') `
             (Label 'Verify onboarding and last contact in Defender XDR before changing protection.' 'Verificar incorporación y último contacto en Defender XDR antes de cambiar la protección.') `
             @('field:policy.defender.running-mode') 'family-policy'
-        Row 7 $(if ($mode -ne 'MicrosoftConnectivityEnabled' -or !$http) {4} elseif ($completedHttp -lt $http) {0} else {2}) `
+        Row 7 $(if ($mode -ne 'MicrosoftConnectivityEnabled' -or !$http -or $skippedHttp -eq $http) {4} elseif ($completedHttp -lt $http) {0} else {2}) `
             (Label 'Check service access' 'Comprobar el acceso a servicios') `
-            $(if ($http) { "$network · HTTP $completedHttp/$http $(Label 'succeeded' 'correctas')." } else { "$network." }) `
+            $httpSummary `
             (Label 'A user connection cannot establish SYSTEM access, authentication or enrollment.' 'La conexión del usuario no confirma acceso de SYSTEM, autenticación ni inscripción.') `
             (Label 'Network team' 'Equipo de redes') `
             (Label 'With separate approval, compare DNS, proxy and TLS results for user and device traffic.' 'Con autorización independiente, comparar DNS, proxy y TLS para tráfico de usuario y equipo.') `

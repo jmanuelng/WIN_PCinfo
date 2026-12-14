@@ -51,16 +51,16 @@ Assert-Equal 0 @($record.coverage | Where-Object scopeId -in @(
     'scope:network.microsoft-connectivity', 'scope:network.enrollment-dns',
     'scope:network.tls-trust'
 )).Count 'the implemented scopes replace the three prior deferred placeholders'
-Assert-Equal 3 @($record.observations | Where-Object {
+Assert-Equal 6 @($record.observations | Where-Object {
     $_.fieldId -eq 'field:connectivity.dns.state'
 }).Count 'each endpoint retains its own DNS observation'
-Assert-Equal 3 @($record.observations | Where-Object {
+Assert-Equal 6 @($record.observations | Where-Object {
     $_.fieldId -eq 'field:connectivity.tcp.state'
 }).Count 'TCP remains independent from DNS'
-Assert-Equal 3 @($record.observations | Where-Object {
+Assert-Equal 6 @($record.observations | Where-Object {
     $_.fieldId -eq 'field:connectivity.tls.state'
 }).Count 'TLS remains independent from TCP'
-Assert-Equal 3 @($record.observations | Where-Object {
+Assert-Equal 6 @($record.observations | Where-Object {
     $_.fieldId -eq 'field:connectivity.http.state'
 }).Count 'bounded HTTP metadata remains independent from TLS'
 Assert-Equal 'ExpectedCondition' @($record.findings | Where-Object {

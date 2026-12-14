@@ -61,33 +61,58 @@ function Invoke-MicrosoftConnectivityHttpPhase {
 function Assert-ConnectivitySourceReport {
     param($Record,[string]$Html,[string]$Scenario,$State)
     $expected=switch($Scenario){
-        Direct {@(12,3,'NotObservedWithinCompletedTests')}
-        WindowsProxy {@(12,3,'NotObservedWithinCompletedTests')}
-        ProxyOnly {@(9,3,'Indeterminate')}
-        ProxyInvalidChain {@(9,0,'Indeterminate')}
-        ProxyTlsFailure {@(9,0,'Indeterminate')}
-        Suspected {@(12,3,'Suspected')}
-        Blocked {@(6,0,'Indeterminate')}
-        Partial {@(10,2,'Indeterminate')}
-        DnsFailure {@(3,0,'Indeterminate')}
-        Timeout {@(3,0,'Indeterminate')}
-        InvalidChain {@(9,0,'Indeterminate')}
-        Redirect {@(12,0,'Indeterminate')}
-        ProxyBlocked {@(12,0,'Indeterminate')}
-        AutomaticProxy {@(9,0,'Indeterminate')}
+        Direct {@(24,6,'NotObservedWithinCompletedTests')}
+        WindowsProxy {@(24,6,'NotObservedWithinCompletedTests')}
+        ProxyOnly {@(18,6,'Indeterminate')}
+        ProxyInvalidChain {@(18,0,'Indeterminate')}
+        ProxyTlsFailure {@(18,0,'Indeterminate')}
+        Suspected {@(24,6,'Suspected')}
+        Blocked {@(12,0,'Indeterminate')}
+        Partial {@(22,5,'Indeterminate')}
+        DnsFailure {@(6,0,'Indeterminate')}
+        Timeout {@(6,0,'Indeterminate')}
+        InvalidChain {@(18,0,'Indeterminate')}
+        Redirect {@(24,0,'Indeterminate')}
+        ProxyBlocked {@(24,0,'Indeterminate')}
+        AutomaticProxy {@(18,0,'Indeterminate')}
         ContextChanged {@(1,0,'Indeterminate')}
         LocalOnly {@(0,0,'Indeterminate')}
         default {throw 'Undeclared controlled case.'}
     }
     $items=@($Record.observations | Where-Object fieldId -eq 'field:connectivity.http.state')
-    Assert-Equal $(if($Scenario -eq 'LocalOnly'){0}else{3}) $items.Count 'actual protocol reducer reaches the closed endpoint record'
+    Assert-Equal $(if($Scenario -eq 'LocalOnly'){0}else{6}) $items.Count 'actual protocol reducer reaches the closed endpoint record'
     $requests=if($State.ContainsKey('ConnectivityRequests')){$State.ConnectivityRequests}else{0}
     Assert-Equal $expected[0] $requests 'instrumented adapters account for the bounded protocol work'
     Assert-Equal $expected[1] @($items | Where-Object value -eq 'Succeeded').Count 'endpoint failures preserve truthful related observations'
+    # This harness produces the technical report first. Exercise the exact
+    # Console B projection too, using only the verified synthetic record.
+    $catalog=Get-MicrosoftConnectivityPolicy (Get-Command ConvertFrom-Json)
+    $console=New-ConsoleReportHtml -Record $Record -TechnicalHtml $Html -Language en -ServicePolicy $catalog
+    if ($Scenario -eq 'LocalOnly') {
+        Assert-Equal $false $console.Contains('id="services"') 'Local Only has no approved target list'
+        foreach ($target in $catalog.endpoints) {
+            Assert-Equal $false $console.Contains($target.dnsName) 'no target name leaks into Local Only'
+        }
+    } else {
+        $table=[regex]::Match($console,'(?s)<table id="services">.*?</table>').Value
+        Assert-Equal 6 ([regex]::Matches($table,'<th scope="row">')).Count 'one row per observed destination'
+        foreach ($target in $catalog.endpoints) {
+            Assert-Equal $true $table.Contains(('<strong>'+$target.serviceGroup+'</strong><br>'+$target.purpose+'<br><small>'+$target.dnsName+'</small>')) 'service and exact endpoint are grouped'
+        }
+    }
+    if($Scenario -eq 'AutomaticProxy'){
+        Assert-Equal $true $console.Contains('HTTP not attempted. 6 skipped.') 'skipped requests have no failure denominator'
+        Assert-Equal $true $console.Contains('Windows proxy route could not be confirmed') 'proxy gap explained'
+        Assert-Equal 6 ([regex]::Matches($table,'HTTP · Not attempted')).Count 'all six HTTP cells show skipped'
+        Assert-Equal 6 @($items|Where-Object value -eq 'NotAttempted').Count 'an unavailable proxy prevents HTTP attempts'
+        Assert-Equal 6 @($Record.observations|Where-Object { $_.fieldId -eq 'field:connectivity.proxy.state' -and $_.value -eq 'Unavailable' }).Count 'proxy selection is unavailable for all six services'
+        Assert-Equal 6 @($Record.observations|Where-Object { $_.fieldId -eq 'field:connectivity.tls.state' -and $_.value -eq 'Succeeded' }).Count 'direct TLS results stay independent'
+        Assert-Equal $false ($console -match 'HTTP 0/[1-6] succeeded') 'skipped HTTP must never be summarized as failed requests'
+    }
     if($Scenario -in @('ProxyInvalidChain','ProxyTlsFailure')){
         $expectedFailure=if($Scenario -eq 'ProxyInvalidChain'){'CertificateChainInvalid'}else{'TlsAuthenticationFailed'}
-        Assert-Equal 3 @($items|Where-Object value -eq $expectedFailure).Count 'selected proxy HTTP path retains its specific TLS failure'
-        Assert-Equal 3 @($Record.observations|Where-Object { $_.fieldId -eq 'field:connectivity.tls.state' -and $_.value -eq 'NotAttempted' }).Count 'proxy evidence cannot overwrite the unattempted direct TLS path'
+        Assert-Equal 6 @($items|Where-Object value -eq $expectedFailure).Count 'selected proxy HTTP path retains its specific TLS failure'
+        Assert-Equal 6 @($Record.observations|Where-Object { $_.fieldId -eq 'field:connectivity.tls.state' -and $_.value -eq 'NotAttempted' }).Count 'proxy evidence cannot overwrite the unattempted direct TLS path'
         Assert-Equal $true $Html.Contains($expectedFailure) 'reopened HTML explains the path-specific failure'
     }
     $inspection=@($Record.observations|Where-Object fieldId -eq 'field:connectivity.tls-inspection.outcome'|ForEach-Object value)

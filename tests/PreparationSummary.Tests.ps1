@@ -80,7 +80,7 @@ Assert-Equal 0 $automationSummary.plan.network.plannedRequests.Count 'local-only
 Assert-Equal 'op:microsoft-connectivity.collect' `
     $automationSummary.plan.microsoftConnectivity.collector.operationId `
     'the immutable plan freezes the bounded connectivity operation before approval'
-Assert-Equal 3 $automationSummary.plan.microsoftConnectivity.endpoints.Count `
+Assert-Equal 6 $automationSummary.plan.microsoftConnectivity.endpoints.Count `
     'the immutable plan freezes the exact generic endpoint catalog'
 Assert-Equal 8 $automationSummary.plan.microsoftConnectivity.scopes.Count `
     'the immutable plan keeps protocol layers separate'

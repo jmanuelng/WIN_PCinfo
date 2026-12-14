@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -144,6 +146,23 @@ public partial class MainWindow
         Actions.Children.Add(ActionButton("Continue", T("Continue", "Continuar"), () => Go(Page.Review), true, "arrow"));
     }
 
+    private string DescribeServices()
+    {
+        // The builder extracts this resource from the exact engine in this package.
+        using var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("Microsoft.services")
+            ?? throw new InvalidOperationException("The service catalog is missing.");
+        using var catalog = JsonDocument.Parse(stream);
+        var root = catalog.RootElement;
+        var targets = root.GetProperty("endpoints").EnumerateArray()
+            .GroupBy(item => item.GetProperty("serviceGroup").GetString());
+        string Field(JsonElement item, string key) => item.GetProperty(key).GetString()!;
+        var lines = targets.SelectMany(group => group.Select(item =>
+            $"{group.Key} · {T(Field(item, "purpose"), Field(item, "purposeEs"))}\n{Field(item, "uri")}"));
+        return T("Standard user · DNS, TCP, TLS and HTTPS HEAD on port 443. No sign-in or redirects. Catalog ",
+                 "Usuario estándar · DNS, TCP, TLS y HTTPS HEAD por el puerto 443. Sin inicio de sesión ni redirecciones. Catálogo ") +
+            Field(root, "catalogVersion") + "\n" + string.Join("\n", lines);
+    }
+
     private void Review()
     {
         TitleAndLead(T("Review before starting", "Revisar antes de iniciar"),
@@ -157,9 +176,7 @@ public partial class MainWindow
             ? T("No assessment network requests. Access to Microsoft services will remain untested.",
                 "Sin solicitudes de red de evaluación. No se probará el acceso a los servicios de Microsoft.")
             : (engine.IsDemo ? T("Simulated only. ", "Solo simulación. ") : "") +
-              T("Standard user DNS, TCP, TLS and HTTPS HEAD checks on port 443 for enrollment, registration and sign-in.",
-                "Pruebas de DNS, TCP, TLS y HTTPS HEAD por el puerto 443 como usuario estándar para inscripción, registro e inicio de sesión.") +
-              "\nenterpriseenrollment-s.manage.microsoft.com\nenterpriseregistration.windows.net\nlogin.microsoftonline.com");
+              DescribeServices());
         if (elevatedLaunch)
         {
             Detail("warning", T("Already running as administrator", "La aplicación ya se ejecuta como administrador"),

@@ -367,8 +367,8 @@ function Get-NetworkTopologyLiveSource {
     # profiles, Current User registry values, and the bounded Current User RAS
     # phonebook. None resolves a name or opens a connection.
     #
-    # Each source owns one coverage result, and each output list stops after the
-    # ninth unique item establishes overflow. A source error therefore cannot
+    # Each source owns one coverage result and charges retained rows against
+    # the shared wire and record budgets. A source error therefore cannot
     # erase accepted evidence from another source or fabricate Complete absence.
     # The only stdout write is one compressed UTF-8 JSON document; the parent
     # treats those bytes as hostile until exact shape/type/bound validation and
@@ -411,57 +411,73 @@ function Add-ResolverGroup($group,$family,$index) {
 }
 try {
     foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        # Interface identity is shared. Adapter metadata, unicast addresses
-        # and resolver lists can fail independently once an index is known.
-        $indexes=@{}
+        # Property access and address-family index lookup can fail separately.
+        # Keep explicitly empty collections distinct from inaccessible ones.
         try {
             $properties=$nic.GetIPProperties()
-            foreach ($family in 'IPv4','IPv6') {
-                try {
-                    $details=if ($family -eq 'IPv4') { $properties.GetIPv4Properties() } else { $properties.GetIPv6Properties() }
-                    if ($null -ne $details -and $null -ne $details.Index -and [int]$details.Index -ge 0) {
-                        $indexes[$family]=[int]$details.Index
-                    }
-                } catch { continue }
-            }
-            if (-not $indexes.Count) { throw 'No interface index' }
+            if ($null -eq $properties) { throw 'Missing interface properties' }
         } catch {
-            Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_INDEX_UNAVAILABLE'
-            Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_INDEX_UNAVAILABLE'
-            Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.RESOLVER_INDEX_UNAVAILABLE'
+            Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_SOURCE_FAILED'
+            Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_SOURCE_FAILED'
+            Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.RESOLVER_SOURCE_FAILED'
             continue
         }
-        try {
-            if (-not (Valid-Text $nic.Name 256) -or -not (Valid-Text $nic.Description 512) -or $null -eq $nic.Speed) {
-                throw 'Invalid adapter metadata'
-            }
-            $index=if ($indexes.ContainsKey('IPv4')) { $indexes.IPv4 } else { $indexes.IPv6 }
-            $status=switch ([string]$nic.OperationalStatus) { 'Up'{'Up'}; 'Down'{'Down'}; 'NotPresent'{'Disconnected'}; default{'Unknown'} }
-            $hardware=if ($nic.NetworkInterfaceType -in @([Net.NetworkInformation.NetworkInterfaceType]::Loopback,[Net.NetworkInformation.NetworkInterfaceType]::Tunnel)) { $false } else { $null }
-            Add-Bounded $adapters ([pscustomobject][ordered]@{
-                name=[string]$nic.Name;description=[string]$nic.Description;status=$status;interfaceIndex=$index
-                linkSpeed=[Math]::Max(0L,[long]$nic.Speed);hardwareInterface=$hardware
-            }) $maximum $scopes 'scope:network.adapters'
-        } catch { Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_MALFORMED' }
+        $indexes=@{}
+        foreach ($family in 'IPv4','IPv6') {
+            try {
+                $details=if ($family -eq 'IPv4') { $properties.GetIPv4Properties() } else { $properties.GetIPv6Properties() }
+                if ($null -ne $details -and $null -ne $details.Index -and [int]$details.Index -ge 0) {
+                    $indexes[$family]=[int]$details.Index
+                }
+            } catch { continue }
+        }
+        if (-not $indexes.Count) {
+            Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_INDEX_UNAVAILABLE'
+        } else {
+            try {
+                if (-not (Valid-Text $nic.Name 256) -or -not (Valid-Text $nic.Description 512) -or $null -eq $nic.Speed) {
+                    throw 'Invalid adapter metadata'
+                }
+                $index=if ($indexes.ContainsKey('IPv4')) { $indexes.IPv4 } else { $indexes.IPv6 }
+                $status=switch ([string]$nic.OperationalStatus) { 'Up'{'Up'}; 'Down'{'Down'}; 'NotPresent'{'Disconnected'}; default{'Unknown'} }
+                $hardware=if ($nic.NetworkInterfaceType -in @([Net.NetworkInformation.NetworkInterfaceType]::Loopback,[Net.NetworkInformation.NetworkInterfaceType]::Tunnel)) { $false } else { $null }
+                Add-Bounded $adapters ([pscustomobject][ordered]@{
+                    name=[string]$nic.Name;description=[string]$nic.Description;status=$status;interfaceIndex=$index
+                    linkSpeed=[Math]::Max(0L,[long]$nic.Speed);hardwareInterface=$hardware
+                }) $maximum $scopes 'scope:network.adapters'
+            } catch { Set-Scope $scopes 'scope:network.adapters' 'Partial' 'NETWORK.ADAPTER_MALFORMED' }
+        }
 
         $gateways=@{}
         try {
-            foreach ($gateway in $properties.GatewayAddresses) {
+            $gatewayAddresses=$properties.GatewayAddresses
+            if ($null -eq $gatewayAddresses) { throw 'Missing gateway collection' }
+            foreach ($gateway in $gatewayAddresses) {
                 try {
                     if ($gateway.Address -isnot [Net.IPAddress]) { throw 'Invalid gateway' }
                     $family=Address-Family $gateway.Address.AddressFamily
+                    if ($family -and -not $indexes.ContainsKey($family)) {
+                        Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_INDEX_UNAVAILABLE'
+                        continue
+                    }
                     if ($family -and -not $gateways.ContainsKey($family)) { $gateways[$family]=$gateway.Address.ToString() }
                 } catch { Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_MALFORMED' }
             }
         } catch { Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_SOURCE_FAILED' }
         try {
-            foreach ($unicast in $properties.UnicastAddresses) {
+            $unicastAddresses=$properties.UnicastAddresses
+            if ($null -eq $unicastAddresses) { throw 'Missing unicast collection' }
+            foreach ($unicast in $unicastAddresses) {
                 try {
                     if ($unicast.Address -isnot [Net.IPAddress] -or $null -eq $unicast.PrefixLength) { throw 'Invalid address' }
                     $family=Address-Family $unicast.Address.AddressFamily
                     if (-not $family) { continue }
                     $prefix=[int]$unicast.PrefixLength
-                    if (-not $indexes.ContainsKey($family) -or $prefix -lt 0 -or $prefix -gt 128 -or
+                    if (-not $indexes.ContainsKey($family)) {
+                        Set-Scope $scopes 'scope:network.ip-configuration' 'Partial' 'NETWORK.IP_CONFIGURATION_INDEX_UNAVAILABLE'
+                        continue
+                    }
+                    if ($prefix -lt 0 -or $prefix -gt 128 -or
                         ($family -eq 'IPv4' -and $prefix -gt 32)) { throw 'Invalid address context' }
                     Add-Bounded $ips ([pscustomobject][ordered]@{
                         interfaceIndex=$indexes[$family];addressFamily=$family;address=$unicast.Address.ToString()
@@ -475,12 +491,17 @@ try {
         $group=[Collections.Generic.List[string]]::new()
         $prior=''
         try {
-            foreach ($address in $properties.DnsAddresses) {
+            $dnsAddresses=$properties.DnsAddresses
+            if ($null -eq $dnsAddresses) { throw 'Missing resolver collection' }
+            foreach ($address in $dnsAddresses) {
                 try {
                     if ($address -isnot [Net.IPAddress]) { throw 'Invalid resolver' }
                     $family=Address-Family $address.AddressFamily
                     if (-not $family) { continue }
-                    if (-not $indexes.ContainsKey($family)) { throw 'No resolver interface index' }
+                    if (-not $indexes.ContainsKey($family)) {
+                        Set-Scope $scopes 'scope:network.resolvers' 'Partial' 'NETWORK.RESOLVER_INDEX_UNAVAILABLE'
+                        continue
+                    }
                     if ($group.Count -and ($prior -ne $family -or $group.Count -eq 4)) {
                         Add-ResolverGroup $group $prior $indexes[$prior]
                     }

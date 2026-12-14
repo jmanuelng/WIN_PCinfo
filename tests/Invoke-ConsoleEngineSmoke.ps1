@@ -84,12 +84,14 @@ function Invoke-ConsoleCheck {
                     throw 'Missing access limits in report.'
                 }
                 if ($Case -eq 'Spanish') {
-                    if (-not $html.Contains('lang="es"') -or -not $html.Contains('login.microsoftonline.com')) {
-                        throw 'Connectivity evidence unavailable.'
+                    if (-not $html.Contains('lang="es"')) { throw 'Wrong report language.' }
+                    foreach ($hostName in 'enterpriseenrollment-s.manage.microsoft.com','enterpriseregistration.windows.net',
+                        'login.microsoftonline.com','outlook.office.com','officecdn.microsoft.com','security.microsoft.com') {
+                        if (-not $html.Contains($hostName)) { throw "Missing reviewed connectivity target $hostName." }
                     }
                 }
                 elseif (-not $html.Contains('Local Only · 0 network checks') -or
-                    $html -match 'login\.microsoftonline\.com|enterpriseregistration\.windows\.net|enterpriseenrollment-s\.manage\.microsoft\.com') {
+                    $html -match 'login\.microsoftonline\.com|enterpriseregistration\.windows\.net|enterpriseenrollment-s\.manage\.microsoft\.com|outlook\.office\.com|officecdn\.microsoft\.com|security\.microsoft\.com') {
                     throw 'Local Only target claim in protected report.'
                 }
             }

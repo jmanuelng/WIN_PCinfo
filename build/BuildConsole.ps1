@@ -59,6 +59,11 @@ if ($Mode -eq 'Private') {
 $verify = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $candidate -Workflow Verify | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0 -or $verify[-1].reasonCode -cne 'PACKAGE.VERIFIED') { throw 'Extracted engine verification failed.' }
 
+# Bind the review screen to the same frozen bytes the engine verifies.
+$catalog = Join-Path $work 'Microsoft.services.json'
+$payload = [regex]::Matches([IO.File]::ReadAllText($candidate), "(?m)^\`$script:MicrosoftConnectivityPolicyBase64 = '([A-Za-z0-9+/=]+)'")
+if ($payload.Count -ne 1) { throw 'Missing or ambiguous engine service catalog.' }
+[IO.File]::WriteAllBytes($catalog,[Convert]::FromBase64String($payload[0].Groups[1].Value))
 $bridgeFiles = @('Bridge.ps1')
 if ($Mode -eq 'Evaluation') {
     $bridgeFiles += @('DemoWorker.ps1','LocalOnly.json','PartiallyReachable.json')
@@ -99,7 +104,7 @@ $restoreArgs = if ($Offline) {
 } else { @('--source','https://api.nuget.org/v3/index.json') }
 & dotnet restore $project --locked-mode @buildArgs @restoreArgs | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Console restore failed.' }
-& dotnet publish $project -c Release --no-restore @buildArgs "-p:EngineInventory=$inventory" -o $publish | Out-Host
+& dotnet publish $project -c Release --no-restore @buildArgs "-p:EngineInventory=$inventory" "-p:ServiceCatalog=$catalog" -o $publish | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Console publish failed.' }
 $name = if ($Mode -eq 'Evaluation') { 'WIN-PCInfo-Evaluation' } else { 'WIN-PCInfo' }
 $exe = Join-Path $publish ($name+'.exe')

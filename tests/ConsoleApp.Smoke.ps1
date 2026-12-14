@@ -4,6 +4,7 @@ param(
     [switch]$Spanish,
     [switch]$StopEarly,
     [switch]$DemoDenied,
+    [switch]$ServiceReview,
     [switch]$TimeoutReview,
     [switch]$ExpectUnsigned,
     [switch]$ExpectTampered
@@ -67,6 +68,22 @@ function Click-ConsoleButton([string]$Name) {
     if (-not $control -or -not $control.IsEnabled) { throw "Unavailable $Name" }
     $control.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     Invoke-WindowEvents
+}
+function Assert-ReviewDestinations([bool]$Enabled) {
+    if (!$window.FindName('Approve') -or !$window.FindName('Decline')) { throw 'Expected the consent page.' }
+    # Inspect rendered labels, including scrollable content, before any approval.
+    function Get-ReviewText([Windows.DependencyObject]$Node) {
+        if ($Node -is [Windows.Controls.TextBlock] -and $Node.IsVisible) { $Node.Text }
+        for ($i=0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($Node); $i++) {
+            Get-ReviewText ([Windows.Media.VisualTreeHelper]::GetChild($Node,$i))
+        }
+    }
+    $content = (Get-ReviewText ($window.FindName('PageContent'))) -join "`n"
+    if ([string]::IsNullOrWhiteSpace($content)) { throw 'No consent text rendered.' }
+    foreach ($hostName in 'enterpriseenrollment-s.manage.microsoft.com','enterpriseregistration.windows.net',
+        'login.microsoftonline.com','outlook.office.com','officecdn.microsoft.com','security.microsoft.com') {
+        if ($content.Contains($hostName) -ne $Enabled) { throw "Incorrect pre-approval target disclosure for $hostName." }
+    }
 }
 function Save-ConsoleScreen([string]$Name) {
     Invoke-WindowEvents
@@ -190,6 +207,7 @@ try {
             if ($window.FindName('Connectivity').IsChecked) { throw 'Retry retained connectivity' }
             Click-ConsoleButton Continue
             if (!$window.FindName('Approve') -or !$window.FindName('Decline')) { throw 'Consent did not reset' }
+            Assert-ReviewDestinations $false
             Click-ConsoleButton Decline
             Click-ConsoleButton Restart
         }
@@ -212,18 +230,21 @@ try {
     Save-ConsoleScreen 'Welcome'
     Click-ConsoleButton GetStarted
     Click-ConsoleButton Continue
+    Assert-ReviewDestinations $true
+    Save-ConsoleScreen 'ConnectivityConsent'
     Click-ConsoleButton Decline
     if ($events.Count -or @(Get-ChildItem $folder -Force).Count) { throw 'Decline permitted engine activity.' }
     Save-ConsoleScreen 'Declined'
     Click-ConsoleButton Restart
     Click-ConsoleButton GetStarted
     if (-not $window.FindName('Connectivity').IsChecked) { throw 'Incorrect default network choice.' }
-    $window.FindName('Connectivity').IsChecked = $false
+    $window.FindName('Connectivity').IsChecked = [bool]$ServiceReview
     $window.FindName('ReportLanguage').SelectedIndex = [int][bool]$Spanish
     if ($DemoDenied) { $window.FindName('DemoDenied').IsChecked = $true }
     # Use a fresh private destination without opening a native folder picker.
     $window.GetType().GetField('folder','NonPublic,Instance').SetValue($window,$folder)
     Click-ConsoleButton Continue
+    Assert-ReviewDestinations ([bool]$ServiceReview)
     Save-ConsoleScreen 'Consent'
     Click-ConsoleButton Approve
     Wait-ConsoleState { $events.Count -and $events.Message -contains 'Collecting' }
@@ -254,7 +275,11 @@ try {
         if ($file.Count -ne 1) { throw 'Expected a single registered viewing artifact.' }
         $html=[IO.File]::ReadAllText($file[0].FullName)
         if (-not $html.Contains('data-review="console-b"')) { throw 'Wrong projection.' }
-        if ($html -match 'Exact generic targets approved|login.microsoftonline.com|enterpriseenrollment-s.manage.microsoft.com|enterpriseregistration.windows.net') {
+        if ($ServiceReview) {
+            if (!$html.Contains('id="services"') -or $html -notmatch 'HTTP 4/5 (succeeded|correctas)\. 1 (skipped|omitidas)\.') {
+                throw 'Expected a service matrix with attempted and skipped HTTP separated.'
+            }
+        } elseif ($html -match 'Exact generic targets approved|login\.microsoftonline\.com|enterpriseregistration\.windows\.net|enterpriseenrollment-s\.manage\.microsoft\.com|outlook\.office\.com|officecdn\.microsoft\.com|security\.microsoft\.com') {
             throw 'Local Only report contains connectivity targets.'
         }
         if ($DemoDenied -and $html -notmatch '(Denied|Denegados) [1-9]') { throw 'Missing admin denial coverage' }
@@ -264,7 +289,8 @@ try {
             $read=$web.ExecuteScriptAsync('document.querySelector("#tools").hidden===false && document.querySelectorAll("#rows > *").length > 0')
             Wait-ConsoleState { $read.IsCompleted } 12
             if ($read.Result -cne 'true') { throw 'Embedded report controls unavailable.' }
-            if (!$DemoDenied -and ([regex]::Matches($html, '<tr data-o=').Count -ne 307 -or
+            $expectedCount=if ($ServiceReview) { 307 + 6 * 24 } else { 307 }
+            if (!$DemoDenied -and ([regex]::Matches($html, '<tr data-o=').Count -ne $expectedCount -or
                 $html -notmatch '<td>Machine 32</td>' -or $html -notmatch '<td>User 64</td>')) {
                 throw 'Incomplete synthetic inventory or observation projection.'
             }
@@ -292,6 +318,21 @@ try {
 '@)
             Wait-ConsoleState { $inspect.IsCompleted } 12
             if ($inspect.Result -cne 'true') { throw 'Embedded area navigation or inventory unavailable.' }
+            if ($ServiceReview) {
+                $matrix=$web.ExecuteScriptAsync(@'
+(() => {
+  document.querySelector('#areas a[href="#area7"]').click();
+  const table=document.getElementById('services');
+  if (!table || table.tBodies[0].rows.length !== 6 || !table.getClientRects().length) return false;
+  const rows=Array.from(table.tBodies[0].rows);
+  if (new Set(rows.map(r => r.querySelector('strong').textContent)).size !== 5) return false;
+  return rows.every(r => ['DNS','TCP','TLS','Proxy','HTTP'].every(term => r.textContent.includes(term)));
+})()
+'@)
+                Wait-ConsoleState { $matrix.IsCompleted } 12
+                if ($matrix.Result -cne 'true') { throw 'Service evidence is incomplete or hidden' }
+                Invoke-WindowEvents
+            }
             $preview=[IO.File]::Create((Join-Path $evidence 'Report.png'))
             try {
                 $snapshot=$web.CapturePreviewAsync([Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat]::Png,$preview)

@@ -51,15 +51,26 @@ function Get-SyntheticInterfaces {
         MixedResolvers {
             $properties.DnsAddresses=@([Net.IPAddress]::Parse('192.0.2.1'),[Net.IPAddress]::Parse('2001:db8::53'),[Net.IPAddress]::Parse('192.0.2.2'))
         }
-        NoIndex {
+        { $_ -eq 'NoIndex' -or $_ -like 'Peer*' } {
             $properties | Add-Member -Force ScriptMethod GetIPv4Properties { throw 'No index' }
             $properties | Add-Member -Force ScriptMethod GetIPv6Properties { throw 'No index' }
+            if ($case -in 'PeerEmpty','PeerDns','PeerNull') {
+                $properties.UnicastAddresses=@()
+                $properties.GatewayAddresses=@()
+            }
+            if ($case -in 'PeerEmpty','PeerIp') { $properties.DnsAddresses=@() }
+            if ($case -eq 'PeerNull') { $properties.DnsAddresses=$null }
+            if ($case -eq 'PeerUnreadable') { $nic | Add-Member -Force ScriptMethod GetIPProperties { throw 'No data' } }
         }
+        MissingIPv6 { $properties | Add-Member -Force ScriptMethod GetIPv6Properties { throw 'No index' } }
     }
     $nic
+    # A second, healthy interface must remain intact and must never lend its index.
+    if ($case -like 'Peer*') { & { $case='Healthy'; Get-SyntheticInterfaces } }
 }
 
-foreach ($case in 'Adapter','Address','Resolver','Healthy','IPv6Only','MixedResolvers','NoIndex') {
+foreach ($case in 'Adapter','Address','Resolver','Healthy','IPv6Only','MixedResolvers','NoIndex',
+        'PeerEmpty','PeerDns','PeerIp','PeerNull','PeerUnreadable','MissingIPv6') {
     $maximum=32
     . $reducer
     $states=@(foreach ($suffix in 'adapters','ip-configuration','resolvers') {
@@ -70,11 +81,31 @@ foreach ($case in 'Adapter','Address','Resolver','Healthy','IPv6Only','MixedReso
         Address { 'Complete,Partial,Complete' }
         Resolver { 'Complete,Complete,Partial' }
         NoIndex { 'Partial,Partial,Partial' }
+        PeerEmpty { 'Partial,Complete,Complete' }
+        PeerDns { 'Partial,Complete,Partial' }
+        PeerIp { 'Partial,Partial,Complete' }
+        PeerNull { 'Partial,Complete,Partial' }
+        PeerUnreadable { 'Partial,Partial,Partial' }
+        MissingIPv6 { 'Complete,Partial,Complete' }
         default { 'Complete,Complete,Complete' }
     }
     Assert-Equal $expected ($states -join ',') "only the affected evidence is incomplete for $case"
     if ($case -eq 'NoIndex') {
         Assert-Equal 0 ($adapters.Count+$ips.Count+$resolvers.Count) 'never invent an interface index'
+        continue
+    }
+    if ($case -like 'Peer*') {
+        Assert-Equal 1 $adapters.Count 'only the indexed adapter is admitted'
+        Assert-Equal 2 $ips.Count 'only IP addresses with a known index survive'
+        Assert-Equal 2 $resolvers.Count 'only resolvers with a known index survive'
+        $reason=if($case -eq 'PeerUnreadable'){'NETWORK.ADAPTER_SOURCE_FAILED'}else{'NETWORK.ADAPTER_INDEX_UNAVAILABLE'}
+        Assert-Equal $reason $scopes[0].reasonCode 'distinguish unreadable properties from missing indices'
+        if ($case -eq 'PeerNull') { Assert-Equal 'NETWORK.RESOLVER_SOURCE_FAILED' $scopes[4].reasonCode 'null cannot mean empty' }
+    }
+    if ($case -eq 'MissingIPv6') {
+        Assert-Equal 1 $ips.Count 'never borrow an IPv4 index for IPv6'
+        Assert-Equal 12 $ips[0].interfaceIndex 'retain the IPv4 address'
+        Assert-Equal 'NETWORK.IP_CONFIGURATION_INDEX_UNAVAILABLE' $scopes[2].reasonCode 'a missing family index is not a malformed address'
         continue
     }
     if ($case -ne 'Adapter') {

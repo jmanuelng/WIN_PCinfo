@@ -375,9 +375,11 @@ function Confirm-ConsolePlan($Summary, [string]$Destination) {
     if ($Network -ceq 'LocalOnly') {
         return (@($plan.network.plannedRequests).Count -eq 0 -and $null -eq $plan.network.context)
     }
-    $targets = @($plan.microsoftConnectivity.endpoints | ForEach-Object { $_.uri })
-    ($targets -join '|') -ceq ('https://enterpriseenrollment-s.manage.microsoft.com/EnrollmentServer/Discovery.svc|' +
-        'https://enterpriseregistration.windows.net/|https://login.microsoftonline.com/') -and
+    # Re-read the independent, digest-checked definition shown by Console B.
+    # An altered service, route, method, bound or version requires a new plan.
+    $catalog = Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand (Get-Command ConvertFrom-Json -CommandType Cmdlet)
+    ($plan.microsoftConnectivity | ConvertTo-Json -Compress -Depth 30) -ceq
+        ($catalog | ConvertTo-Json -Compress -Depth 30) -and
         (@($plan.network.plannedRequests.protocol) -join '|') -ceq 'DNS|TCP-TLS-HTTP'
 }
 

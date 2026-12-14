@@ -13,10 +13,25 @@ $policy = Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand (
 
 Assert-Equal 'win-pcinfo.microsoft-connectivity-policy' $policy.kind `
     'the release freezes one Microsoft Connectivity policy'
-Assert-Equal '2026-08-14' $policy.catalogVersion `
-    'the endpoint catalog has a reviewed version rather than a live update path'
-Assert-Equal 3 @($policy.endpoints).Count `
-    'the tracer bullet admits only three exact Microsoft endpoints'
+Assert-Equal '2026-12-13' $policy.catalogVersion `
+    'the active endpoint catalog has the reviewed version'
+$approved = @(
+    @('intune-enrollment','MicrosoftIntuneEnrollment','https://enterpriseenrollment-s.manage.microsoft.com/EnrollmentServer/Discovery.svc'),
+    @('entra-device-registration','MicrosoftEntraDeviceRegistration','https://enterpriseregistration.windows.net/'),
+    @('identity-security-common','MicrosoftIdentityAndDefenderSecurityManagement','https://login.microsoftonline.com/'),
+    @('m365-exchange','Microsoft365ExchangeOnline','https://outlook.office.com/'),
+    @('m365-apps-cdn','Microsoft365AppsDelivery','https://officecdn.microsoft.com/'),
+    @('defender-portal','MicrosoftDefenderPortal','https://security.microsoft.com/')
+)
+Assert-Equal $approved.Count @($policy.endpoints).Count 'exact reviewed target count'
+for ($index = 0; $index -lt $approved.Count; $index++) {
+    $suffix, $service, $uri = $approved[$index]
+    $target = $policy.endpoints[$index]
+    Assert-Equal $true ($target.endpointId -ceq "endpoint:microsoft.$suffix") 'reviewed endpoint identity and order'
+    Assert-Equal $true ($target.service -ceq $service) "$suffix service ownership"
+    Assert-Equal $true ($target.uri -ceq $uri) "$suffix exact destination, path and scheme"
+    Assert-Equal $true ($target.dnsName -ceq ([uri]$uri).Host) "$suffix DNS matches approved URI"
+}
 Assert-Equal 8 @($policy.scopes).Count `
     'DNS, TCP, TLS, chain, negotiation, proxy, HTTP, and enrollment DNS remain separate scopes'
 Assert-Equal 14 @($policy.validationScenarios).Count `
@@ -53,8 +68,9 @@ foreach ($operation in @($policy.collector) + @($policy.operations) + @($policy.
     }
 }
 foreach($probe in @($policy.collector)+@($policy.operations)){
-    if([int]$probe.maximumEndpoints -lt 1 -or
-        [int]$probe.maximumResultUtf8Bytes -lt 1){
+    $limit = if ($probe.operationId -eq 'op:microsoft-connectivity.enrollment-dns.resolve') { 2 } else { $approved.Count }
+    Assert-Equal $limit $probe.maximumEndpoints "$($probe.operationId) reviewed endpoint bound"
+    if([int]$probe.maximumResultUtf8Bytes -lt 1){
         throw 'Every collector or probe must freeze output and evidence bounds.'
     }
 }
@@ -70,3 +86,38 @@ Assert-Equal $true $proxyOperation.cleanup.Contains('fail closed for PAC or WPAD
     'automatic proxy discovery cannot widen the endpoint catalog'
 
 Write-Output 'PASS: the Microsoft Connectivity policy freezes exact endpoints, operations, bounds, and prohibitions.'
+
+# Run the actual bridge admission function without launching the app.
+& {
+    $tokens=$null; $errors=$null
+    $tree=[Management.Automation.Language.Parser]::ParseFile(
+        (Join-Path $repositoryRoot 'src/ConsoleEngine/Bridge.ps1'), [ref]$tokens, [ref]$errors)
+    $gate=$tree.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $n.Name -ceq 'Confirm-ConsolePlan'},$false)
+    if ($errors.Count -or !$gate) { throw 'Missing console consent gate.' }
+    . ([scriptblock]::Create($gate.Extent.Text))
+    $Network='MicrosoftConnectivityEnabled'
+    $plan=[pscustomobject]@{
+        network=@{behavior=$Network;authenticatedCloudCollection=$false;automaticTelemetry=$false
+            plannedRequests=@([pscustomobject]@{protocol='DNS'},[pscustomobject]@{protocol='TCP-TLS-HTTP'})}
+        output=@{destination='synthetic';protection=@{mode='LocalPackageProtector'};recipientProfile=@{mode='None'}}
+        cleanup=@{staleRunRecovery=@{requested=$false}}
+        microsoftConnectivity=$policy
+    }
+    $summary=@{readyForApproval=$true;plan=$plan}
+    Assert-Equal $true (Confirm-ConsolePlan $summary synthetic) 'exact release catalog is shown and admitted'
+    foreach ($change in 'version','url','owner','method','extra','omitted') {
+        $copy=Get-MicrosoftConnectivityPolicy (Get-Command ConvertFrom-Json)
+        switch ($change) {
+            version { $copy.catalogVersion='2026-08-14' }
+            url { $copy.endpoints[5].uri='https://example.invalid/' }
+            owner { $copy.endpoints[5].serviceGroup='Intune' }
+            method { $copy.endpoints[1].http.method='GET' }
+            extra { $copy.endpoints+=@($copy.endpoints[2]) }
+            omitted { $copy.endpoints=$copy.endpoints[0..4] }
+        }
+        $plan.microsoftConnectivity=$copy
+        Assert-Equal $false (Confirm-ConsolePlan $summary synthetic) "changed $change requires new review"
+    }
+    'PASS: a changed catalog cannot reuse console approval.'
+}

@@ -12,20 +12,20 @@ $preparationPath=Join-Path $PSScriptRoot 'fixtures/preparation-ready.json'
 & (Join-Path $repositoryRoot 'build/Build.ps1') -OutputPath $candidatePath|Out-Null
 
 $cases=@(
-    @{file='direct-outbound';scenario='DirectOutbound';behavior='MicrosoftConnectivityEnabled';reachable=3;requests=12;tls='NotObservedWithinCompletedTests'},
-    @{file='windows-proxy';scenario='WindowsProxy';behavior='MicrosoftConnectivityEnabled';reachable=3;requests=12;tls='NotObservedWithinCompletedTests'},
-    @{file='blocked';scenario='Blocked';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=6;tls='Indeterminate'},
-    @{file='partially-reachable';scenario='PartiallyReachable';behavior='MicrosoftConnectivityEnabled';reachable=1;requests=10;tls='Indeterminate'},
-    @{file='dns-failure';scenario='DnsFailure';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=3;tls='Indeterminate'},
-    @{file='redirect';scenario='Redirect';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=12;tls='NotObservedWithinCompletedTests'},
-    @{file='timeout';scenario='Timeout';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=3;tls='Indeterminate'},
-    @{file='tls-inspection-confirmed';scenario='TlsInspectionConfirmed';behavior='MicrosoftConnectivityEnabled';reachable=3;requests=12;tls='Confirmed'},
-    @{file='tls-inspection-suspected';scenario='TlsInspectionSuspected';behavior='MicrosoftConnectivityEnabled';reachable=3;requests=12;tls='Suspected'},
-    @{file='invalid-chain';scenario='InvalidChain';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=12;tls='Indeterminate'},
-    @{file='http-metadata';scenario='HttpMetadata';behavior='MicrosoftConnectivityEnabled';reachable=3;requests=12;tls='NotObservedWithinCompletedTests'},
+    @{file='direct-outbound';scenario='DirectOutbound';behavior='MicrosoftConnectivityEnabled';reachable=6;requests=24;tls='NotObservedWithinCompletedTests'},
+    @{file='windows-proxy';scenario='WindowsProxy';behavior='MicrosoftConnectivityEnabled';reachable=6;requests=24;tls='NotObservedWithinCompletedTests'},
+    @{file='blocked';scenario='Blocked';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=12;tls='Indeterminate'},
+    @{file='partially-reachable';scenario='PartiallyReachable';behavior='MicrosoftConnectivityEnabled';reachable=4;requests=22;tls='Indeterminate'},
+    @{file='dns-failure';scenario='DnsFailure';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=6;tls='Indeterminate'},
+    @{file='redirect';scenario='Redirect';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=24;tls='NotObservedWithinCompletedTests'},
+    @{file='timeout';scenario='Timeout';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=6;tls='Indeterminate'},
+    @{file='tls-inspection-confirmed';scenario='TlsInspectionConfirmed';behavior='MicrosoftConnectivityEnabled';reachable=6;requests=24;tls='Confirmed'},
+    @{file='tls-inspection-suspected';scenario='TlsInspectionSuspected';behavior='MicrosoftConnectivityEnabled';reachable=6;requests=24;tls='Suspected'},
+    @{file='invalid-chain';scenario='InvalidChain';behavior='MicrosoftConnectivityEnabled';reachable=0;requests=18;tls='Indeterminate'},
+    @{file='http-metadata';scenario='HttpMetadata';behavior='MicrosoftConnectivityEnabled';reachable=6;requests=24;tls='NotObservedWithinCompletedTests'},
     @{file='local-only';scenario='LocalOnly';behavior='LocalOnly';reachable=0;requests=0;tls='Indeterminate'},
-    @{file='endpoint-retired';scenario='EndpointRetired';behavior='MicrosoftConnectivityEnabled';reachable=2;requests=8;tls='NotObservedWithinCompletedTests'},
-    @{file='unicode';scenario='Unicode';behavior='MicrosoftConnectivityEnabled';reachable=3;requests=12;tls='NotObservedWithinCompletedTests'}
+    @{file='endpoint-retired';scenario='EndpointRetired';behavior='MicrosoftConnectivityEnabled';reachable=5;requests=20;tls='NotObservedWithinCompletedTests'},
+    @{file='unicode';scenario='Unicode';behavior='MicrosoftConnectivityEnabled';reachable=6;requests=24;tls='NotObservedWithinCompletedTests'}
 )
 foreach($case in $cases){
     $requestPath=if($case.behavior -eq 'LocalOnly'){$localRequestPath}else{$enabledRequestPath}
@@ -44,7 +44,7 @@ foreach($case in $cases){
         "$($case.scenario) preserves packaging while reporting all remaining gaps"
     Assert-Equal $case.scenario $validation[0].scenario "$($case.scenario) crosses the release-owned validation seam"
     Assert-Equal $case.behavior $validation[0].networkBehavior "$($case.scenario) retains approved network behavior"
-    Assert-Equal 3 $validation[0].endpointDefinitionCount "$($case.scenario) uses the exact versioned catalog"
+    Assert-Equal 6 $validation[0].endpointDefinitionCount "$($case.scenario) uses the exact versioned catalog"
     Assert-Equal $case.reachable $validation[0].reachableEndpointCount "$($case.scenario) preserves aggregate reachability"
     Assert-Equal $case.requests $validation[0].outboundRequestCount "$($case.scenario) preserves the bounded request count"
     Assert-Equal $case.tls $validation[0].tlsInspectionOutcome "$($case.scenario) reports bounded TLS inspection semantics"

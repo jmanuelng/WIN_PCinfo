@@ -11,20 +11,20 @@ $policy = Get-MicrosoftConnectivityPolicy -ConvertFromJsonCommand (
 )
 
 $cases = @(
-    @{ scenario = 'DirectOutbound'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 12; succeeded = 3; inspection = 'NotObservedWithinCompletedTests' },
-    @{ scenario = 'WindowsProxy'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 12; succeeded = 3; inspection = 'NotObservedWithinCompletedTests' },
-    @{ scenario = 'Blocked'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 6; succeeded = 0; inspection = 'Indeterminate' },
-    @{ scenario = 'PartiallyReachable'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 10; succeeded = 1; inspection = 'Indeterminate' },
-    @{ scenario = 'DnsFailure'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 3; succeeded = 0; inspection = 'Indeterminate' },
-    @{ scenario = 'Redirect'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 12; succeeded = 0; inspection = 'NotObservedWithinCompletedTests' },
-    @{ scenario = 'Timeout'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 3; succeeded = 0; inspection = 'Indeterminate' },
-    @{ scenario = 'TlsInspectionConfirmed'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 12; succeeded = 3; inspection = 'Confirmed' },
-    @{ scenario = 'TlsInspectionSuspected'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 12; succeeded = 3; inspection = 'Suspected' },
-    @{ scenario = 'InvalidChain'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 12; succeeded = 0; inspection = 'Indeterminate' },
-    @{ scenario = 'HttpMetadata'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 12; succeeded = 3; inspection = 'NotObservedWithinCompletedTests' },
+    @{ scenario = 'DirectOutbound'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 24; succeeded = 6; inspection = 'NotObservedWithinCompletedTests' },
+    @{ scenario = 'WindowsProxy'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 24; succeeded = 6; inspection = 'NotObservedWithinCompletedTests' },
+    @{ scenario = 'Blocked'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 12; succeeded = 0; inspection = 'Indeterminate' },
+    @{ scenario = 'PartiallyReachable'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 22; succeeded = 4; inspection = 'Indeterminate' },
+    @{ scenario = 'DnsFailure'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 6; succeeded = 0; inspection = 'Indeterminate' },
+    @{ scenario = 'Redirect'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 24; succeeded = 0; inspection = 'NotObservedWithinCompletedTests' },
+    @{ scenario = 'Timeout'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 6; succeeded = 0; inspection = 'Indeterminate' },
+    @{ scenario = 'TlsInspectionConfirmed'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 24; succeeded = 6; inspection = 'Confirmed' },
+    @{ scenario = 'TlsInspectionSuspected'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 24; succeeded = 6; inspection = 'Suspected' },
+    @{ scenario = 'InvalidChain'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 18; succeeded = 0; inspection = 'Indeterminate' },
+    @{ scenario = 'HttpMetadata'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 24; succeeded = 6; inspection = 'NotObservedWithinCompletedTests' },
     @{ scenario = 'LocalOnly'; behavior = 'LocalOnly'; coverage = 'NotAttempted'; requests = 0; succeeded = 0; inspection = 'Indeterminate' },
-    @{ scenario = 'EndpointRetired'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 8; succeeded = 2; inspection = 'NotObservedWithinCompletedTests' },
-    @{ scenario = 'Unicode'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 12; succeeded = 3; inspection = 'NotObservedWithinCompletedTests' }
+    @{ scenario = 'EndpointRetired'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Partial'; requests = 20; succeeded = 5; inspection = 'NotObservedWithinCompletedTests' },
+    @{ scenario = 'Unicode'; behavior = 'MicrosoftConnectivityEnabled'; coverage = 'Complete'; requests = 24; succeeded = 6; inspection = 'NotObservedWithinCompletedTests' }
 )
 
 foreach ($case in $cases) {
@@ -77,6 +77,16 @@ foreach($scenario in $scopeIsolation.Keys){
             "$scenario affects only the related $scopeId coverage"
     }
 }
+
+$excess = New-MicrosoftConnectivitySyntheticPayload -Scenario DirectOutbound `
+    -Policy $policy -NetworkBehavior MicrosoftConnectivityEnabled
+$excess.outboundRequestCount = 25
+Assert-Equal $false (Test-MicrosoftConnectivityPayload -Payload $excess -Policy $policy) `
+    'a seventh target or a request beyond the four reviewed phases cannot fit the catalog'
+$excess.outboundRequestCount = 24
+$excess.endpointResults[5].service = $excess.endpointResults[0].service
+Assert-Equal $false (Test-MicrosoftConnectivityPayload -Payload $excess -Policy $policy) `
+    'a service substitution on the last endpoint must fail validation'
 
 $tampered = New-MicrosoftConnectivitySyntheticPayload -Scenario DirectOutbound `
     -Policy $policy -NetworkBehavior MicrosoftConnectivityEnabled
@@ -160,9 +170,9 @@ Assert-Equal $false (Test-MicrosoftConnectivityPayload `
     $completed=Invoke-MicrosoftConnectivityCollection -Policy $policy -Live -NetworkBehavior MicrosoftConnectivityEnabled `
         -ConnectivityContext $context -ContextDigest $digest
     Assert-Equal 'Completed' $completed.state 'completed TLS awaits cannot abort the connectivity collection'
-    Assert-Equal 3 $observed.http 'each approved synthetic endpoint reaches the HTTP phase once'
-    Assert-Equal 12 $completed.payload.outboundRequestCount 'the controlled transport accounts for all four phases per endpoint'
-    Assert-Equal 3 @($completed.payload.endpointResults | Where-Object tlsState -eq Succeeded).Count 'each TLS result remains singular'
+    Assert-Equal 6 $observed.http 'each approved synthetic endpoint reaches the HTTP phase once'
+    Assert-Equal 24 $completed.payload.outboundRequestCount 'the controlled transport accounts for all four phases per endpoint'
+    Assert-Equal 6 @($completed.payload.endpointResults | Where-Object tlsState -eq Succeeded).Count 'each TLS result remains singular'
     $stream.Reject=$true
     $rejected=$false
     try { & $authenticate } catch { $rejected=$_.Exception.GetBaseException() -is [Security.Authentication.AuthenticationException] }

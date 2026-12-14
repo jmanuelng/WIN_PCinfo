@@ -4,19 +4,37 @@ WIN-PCInfo can run a small, read-only set of unauthenticated connectivity probes
 
 ## Exact Preview.1 catalog
 
-Catalog version `2026-08-14` contains three generic Microsoft targets:
+Catalog version `2026-12-13` covers six exact destinations in the standard user's context. Review shows the purpose and full HTTPS URI before consent. Each destination permits one DNS, TCP, TLS and HTTP phase, up to 24 phase attempts. HTTP uses HEAD on port 443 without credentials, redirects or a response body.
 
-| Purpose | Target | Port | Request |
-| --- | --- | ---: | --- |
-| Intune enrollment discovery | `enterpriseenrollment-s.manage.microsoft.com/EnrollmentServer/Discovery.svc` | 443 | `HEAD`, no body, no redirects |
-| Microsoft Entra device registration | `enterpriseregistration.windows.net/` | 443 | `HEAD`, no body, no redirects |
-| Shared identity and Defender security-management prerequisite | `login.microsoftonline.com/` | 443 | `HEAD`, no body, no redirects |
+| Service | Purpose | Destination |
+| --- | --- | --- |
+| Microsoft 365 | Exchange Online entry point | `outlook.office.com/` |
+| Microsoft Entra | Device registration | `enterpriseregistration.windows.net/` |
+| Microsoft Entra | Shared sign-in prerequisite | `login.microsoftonline.com/` |
+| Microsoft 365 Apps | Office delivery CDN | `officecdn.microsoft.com/` |
+| Intune | Enrollment discovery | `enterpriseenrollment-s.manage.microsoft.com/EnrollmentServer/Discovery.svc` |
+| Microsoft Defender | Defender portal | `security.microsoft.com/` |
 
-The catalog comes from Microsoft's published [Intune endpoint requirements](https://learn.microsoft.com/en-us/intune/fundamentals/endpoints), [Windows enrollment CNAME guidance](https://learn.microsoft.com/en-us/intune/device-enrollment/windows/create-cname-autodiscovery), and [Defender for Endpoint connectivity guidance](https://learn.microsoft.com/en-us/defender-endpoint/standard-device-connectivity-urls-commercial). A catalog entry is a bounded diagnostic target, not authorization to contact related wildcard, tenant, regional, telemetry, update, or control-plane endpoints.
+Sources include the [Microsoft 365 worldwide endpoint list](https://learn.microsoft.com/en-us/microsoft-365/enterprise/urls-and-ip-address-ranges?view=o365-worldwide), [Windows enrollment and registration guidance](https://learn.microsoft.com/en-us/intune/device-enrollment/windows/create-cname-autodiscovery) and [Defender for Endpoint connectivity requirements](https://learn.microsoft.com/en-us/defender-endpoint/standard-device-connectivity-urls-commercial). An unauthenticated portal response cannot establish sensor connectivity. A CDN response cannot prove a download or installation will succeed. An HTTP redirect is recorded with its status and never followed.
+
+## How the catalog changes
+
+The [release catalog](spec/releases/2.0.0-preview.1-microsoft-connectivity.json) is the source for the collector, the consent screen and the report. The console builder extracts the catalog from the generated engine. The bridge compares the entire approved plan definition to a fresh copy of the embedded policy. The preparation schema pins that same version. A release update requires review of the policy, exact preparation snapshot, source references, bounds and synthetic tests before packaging and signing. The reader verifies the previous three-target report projection separately. Retain a copy of each prior definition and test old packages before replacing or reordering a destination.
+
+### Planned independent refresh in #219
+
+1. On a consultant or release workstation, check the [Microsoft 365 endpoints web service](https://learn.microsoft.com/en-us/microsoft-365/enterprise/microsoft-365-ip-web-service?view=o365-worldwide) version for the selected cloud. On change, stage a comparison with the last accepted snapshot. Review Intune and Defender guidance separately. Feed changes cannot authorize probes.
+2. Show added, changed and retired destinations by service and purpose. Require exact host, approved path, reviewed source, context and protocol bounds. Never expand wildcards, allow arbitrary imports or infer a tenant host. Require review and sign the approved data-only catalog with a designated publisher.
+3. Verify publisher, signature, validity, cloud, monotonic version, full schema and probe limits offline before atomic activation. Reject rollback or incomplete updates. Retain a last known good snapshot, indicate staleness and support offline import. If no valid catalog is available, offer Local Only.
+4. Bind the approved catalog digest to consent and evidence. Freeze it for the run. Require fresh approval for any change. Verify historical reports using the exact original snapshot. Test tampering, expiry, rollback, interruption, changed context and Local Only with zero update traffic.
+
+The private build uses the embedded snapshot. No assessed PC contacts an update feed or accepts external endpoint files.
 
 ## What is observed
 
 The protected Assessment Record keeps DNS, TCP, TLS handshake, offline certificate-chain evaluation, negotiated protocol/cipher, Windows proxy behavior, HTTP response metadata, and enrollment-discovery DNS as separate Evidence Scopes. This separation matters: a DNS failure does not claim a TCP failure was attempted, a TCP block does not become a certificate verdict, and an HTTP redirect is recorded without following it.
+
+The report separates direct transport from the Windows HTTP route. A skipped HTTP check is outside the success denominator. If no HTTP request was attempted the report says so. Unavailable proxy evidence does not identify which policy or automatic discovery setting caused it.
 
 Per-endpoint values, addresses, certificate fingerprints and chain status, negotiated cipher, proxy outcomes, and HTTP metadata are Restricted Diagnostic Evidence. Public output contains only bounded counts, catalog/network mode, one aggregate TLS-inspection state, privacy booleans, and validation/package/cleanup proof.
 

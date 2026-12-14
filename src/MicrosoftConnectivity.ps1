@@ -95,7 +95,8 @@ function Get-MicrosoftConnectivityPolicy {
     ) -Depth 30 -ErrorAction Stop
     if ($policy.kind -ne 'win-pcinfo.microsoft-connectivity-policy' -or
         $policy.contractVersion -ne '1.0.0' -or
-        @($policy.endpoints).Count -ne 3 -or @($policy.scopes).Count -ne 8 -or
+        @($policy.endpoints).Count -ne [int]$policy.collector.maximumEndpoints -or
+        @($policy.endpoints).Count -notin (3..6) -or @($policy.endpoints.endpointId | Sort-Object -Unique).Count -ne $policy.endpoints.Count -or @($policy.scopes).Count -ne 8 -or
         @($policy.operations).Count -ne 8 -or @($policy.rules).Count -ne 2 -or
         @($policy.validationScenarios).Count -ne 14) {
         throw 'The Microsoft Connectivity policy is not semantically closed.'
@@ -188,7 +189,7 @@ function New-MicrosoftConnectivitySyntheticPayload {
         }
         switch ($Scenario) {
             'Blocked' {
-                $requests = 6
+                $requests = 2 * $results.Count
                 foreach ($item in $results) {
                     $item.tcpState = 'Blocked'; $item.tlsState = 'NotAttempted'
                     $item.certificateChainState = 'NotAttempted'; $item.chainElementCount = 0
@@ -201,7 +202,7 @@ function New-MicrosoftConnectivitySyntheticPayload {
                 }
             }
             'PartiallyReachable' {
-                $requests = 10
+                $requests -= 2
                 $results[1].tcpState = 'Blocked'; $results[1].tlsState = 'NotAttempted'
                 $results[1].certificateChainState = 'NotAttempted'; $results[1].chainElementCount = 0
                 $results[1].directLeafSha256 = $null; $results[1].httpLeafSha256 = $null
@@ -215,7 +216,7 @@ function New-MicrosoftConnectivitySyntheticPayload {
                 $results[2].tlsInspectionCorroboration = 'InsufficientCompletedTests'
             }
             'DnsFailure' {
-                $requests = 3
+                $requests = $results.Count
                 foreach ($item in $results) {
                     $item.dnsState = 'Failed'; $item.addressCount = 0
                     $item.tcpState = 'NotAttempted'; $item.tlsState = 'NotAttempted'
@@ -238,7 +239,7 @@ function New-MicrosoftConnectivitySyntheticPayload {
                 }
             }
             'Timeout' {
-                $requests = 3
+                $requests = $results.Count
                 foreach ($item in $results) {
                     $item.dnsState = 'TimedOut'; $item.addressCount = 0
                     $item.tcpState = 'NotAttempted'; $item.tlsState = 'NotAttempted'
@@ -271,6 +272,7 @@ function New-MicrosoftConnectivitySyntheticPayload {
                 }
             }
             'InvalidChain' {
+                $requests = 3 * $results.Count
                 foreach ($item in $results) {
                     $item.tlsState = 'Failed'; $item.certificateChainState = 'Invalid'
                     $item.chainStatusCodes = 'UntrustedRoot'; $item.httpLeafSha256 = $null
@@ -287,7 +289,7 @@ function New-MicrosoftConnectivitySyntheticPayload {
                 }
             }
             'EndpointRetired' {
-                $requests = 8
+                $requests -= 4
                 $item = $results[2]; $item.catalogState = 'Retired'
                 $item.dnsState = 'NotAttempted'; $item.addressCount = 0
                 $item.tcpState = 'NotAttempted'; $item.tlsState = 'NotAttempted'
@@ -367,7 +369,7 @@ function Test-MicrosoftConnectivityPayload {
             -not (Test-MicrosoftConnectivityText $Payload.sourceLocale 35) -or
             [string] $Payload.executionContext -notin @('Synthetic', 'StandardUser') -or
             $Payload.outboundRequestCount -isnot [int] -or
-            [int] $Payload.outboundRequestCount -lt 0 -or [int] $Payload.outboundRequestCount -gt 12) {
+            [int] $Payload.outboundRequestCount -lt 0 -or [int] $Payload.outboundRequestCount -gt (4 * $Policy.endpoints.Count)) {
             return $false
         }
         foreach ($flag in @(
@@ -826,25 +828,48 @@ function Resolve-MicrosoftConnectivityProxySelection {
         return & $unavailable
     }
 
-    $selected = $null
-    $parts = @($ProxyServer -split ';' | Where-Object { $_ } | Select-Object -First 9)
-    if ($parts.Count -gt 8) { return & $unavailable }
-    if ($ProxyServer.Contains('=')) {
-        foreach ($part in $parts) {
+    # Parse all static entries before considering a bypass. An empty HTTPS
+    # value, duplicate protocol, extra equals sign or invalid address is not
+    # proof that the endpoint may be reached directly.
+    $parts = @($ProxyServer -split ';' | ForEach-Object { $_.Trim() } |
+        Where-Object { $_ } | Select-Object -First 9)
+    $perProtocol = $ProxyServer.Contains('=')
+    if ($parts.Count -lt 1 -or $parts.Count -gt 8 -or
+        (-not $perProtocol -and $parts.Count -ne 1)) { return & $unavailable }
+    $routes = @{}
+    foreach ($part in $parts) {
+        $protocol = 'https'
+        $address = $part
+        if ($perProtocol) {
             $pair = @($part -split '=', 2)
             if ($pair.Count -ne 2) { return & $unavailable }
-            if ($pair[0].Trim() -ieq 'https') { $selected = $pair[1].Trim() }
+            $protocol = $pair[0].Trim()
+            $address = $pair[1].Trim()
+            if ($protocol -notin @('http','https','ftp','socks') -or
+                $routes.ContainsKey($protocol)) { return & $unavailable }
         }
-        # A protocol-specific list with no HTTPS proxy means this HTTPS target
-        # is explicitly direct; no default proxy discovery is permitted.
-        if ([string]::IsNullOrWhiteSpace($selected)) {
-            return [pscustomobject]@{
-                supported = $true; transportMode = 'Direct'
-                proxyState = 'Bypassed'; proxy = $null
-            }
+        if ($address -match '[\s\\@?#=]' -or
+            $address -notmatch '^(?:https?://)?(?:\[[a-f0-9:.]+\]|[^:/]+)(?::[0-9]{1,5})?/?$') {
+            return & $unavailable
+        }
+        $text = if ($address -match '^https?://') { $address } else { "http://$address" }
+        $uri = $null
+        if (-not [Uri]::TryCreate($text, [UriKind]::Absolute, [ref]$uri) -or
+            $uri.Scheme -notin @('http','https') -or [string]::IsNullOrWhiteSpace($uri.Host) -or
+            $uri.Port -le 0 -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
+            $uri.AbsolutePath -ne '/') { return & $unavailable }
+        $routes[$protocol] = $uri
+    }
+    $proxyUri = $routes['https']
+    if ($null -eq $proxyUri) {
+        # A SOCKS fallback cannot be used by this collector. Only a validated
+        # scheme-specific list without such a fallback can omit HTTPS.
+        if ($routes.ContainsKey('socks')) { return & $unavailable }
+        return [pscustomobject]@{
+            supported = $true; transportMode = 'Direct'
+            proxyState = 'Bypassed'; proxy = $null
         }
     }
-    else { $selected = $ProxyServer.Trim() }
 
     $bypassed = $false
     $overrides = @([string] $ProxyOverride -split ';' | Where-Object { $_ })
@@ -872,12 +897,6 @@ function Resolve-MicrosoftConnectivityProxySelection {
     }
 
     try {
-        $text = if ($selected -match '^https?://') { $selected } else { "http://$selected" }
-        $proxyUri = [Uri]::new($text, [UriKind]::Absolute)
-        if ($proxyUri.Scheme -notin @('http', 'https') -or
-            [string]::IsNullOrWhiteSpace($proxyUri.Host) -or $proxyUri.Port -le 0 -or
-            $proxyUri.UserInfo -or $proxyUri.Query -or $proxyUri.Fragment -or
-            $proxyUri.AbsolutePath -ne '/') { return & $unavailable }
         $proxy = [Net.WebProxy]::new($proxyUri, $false)
         $proxy.Credentials = $null
         [pscustomobject]@{
