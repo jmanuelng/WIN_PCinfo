@@ -67,6 +67,15 @@ $prior = @{}
 foreach ($key in $inputs.Keys) {
     $prior[$key] = $inputs[$key] | ConvertTo-Json -Depth 60 | ConvertFrom-Json -Depth 60 -DateKind String
 }
+foreach ($key in 'FirmwarePolicy','AdministratorExposurePolicy','EffectivePolicyPolicy',
+    'ResourceDependenciesPolicy','NetworkTopologyPolicy','CertificateTrustPolicy','MicrosoftConnectivityPolicy') {
+    foreach ($rule in $prior[$key].rules) { $rule.deadlineMilliseconds = 100 }
+}
+$pilotReport = New-DeviceReadinessReportBytes -Record $baseRecord -ConsoleReportLanguage es @prior
+Assert-Equal $true (Test-ConsoleReportBinding $baseRecord $pilotReport es) 'Pilot 01 Spanish reports remain readable'
+$changed = [Text.Encoding]::UTF8.GetBytes([Text.Encoding]::UTF8.GetString($pilotReport).Replace('</body>', 'changed</body>'))
+Assert-Equal $false (Test-ConsoleReportBinding $baseRecord $changed es) 'Pilot 01 still requires the original report'
+
 foreach ($entry in $prior.IdentityEnrollmentPolicy.collectors) { $entry.deadlineMilliseconds = 5000 }
 foreach ($entry in $prior.IdentityEnrollmentPolicy.rules) { $entry.deadlineMilliseconds = 2000 }
 $prior.ResourceDependenciesPolicy.collector.deadlineMilliseconds = 5000

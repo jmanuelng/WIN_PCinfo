@@ -130,7 +130,7 @@
         "mayPrompt": { "const": false }, "mayInstall": { "const": false },
         "mayDownload": { "const": false }, "maySelfElevate": { "const": false },
         "writesAllowed": { "const": false }, "maximumAttempts": { "const": 1 },
-        "deadlineMilliseconds": { "const": 100 },
+        "deadlineMilliseconds": { "const": 300000 },
         "maximumInputObservations": { "type": "integer", "minimum": 1, "maximum": 8 },
         "maximumOutputFindings": { "const": 1 }, "cleanup": { "const": "NoArtifacts" },
         "missingEvidenceOutcome": { "const": "Indeterminate" }
