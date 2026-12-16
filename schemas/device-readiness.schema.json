@@ -47,7 +47,7 @@
         "networkBehavior": "OfflineOnly", "executable": "NoneInProcess", "dependencies": [],
         "mayPrompt": false, "mayInstall": false, "mayDownload": false,
         "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-        "deadlineMilliseconds": 100, "maximumInputObservations": 2,
+        "deadlineMilliseconds": 300000, "maximumInputObservations": 2,
         "maximumOutputObservations": 1, "cleanup": "NoArtifacts"
       },
       {
@@ -60,7 +60,7 @@
         "networkBehavior": "OfflineOnly", "executable": "NoneInProcess", "dependencies": [],
         "mayPrompt": false, "mayInstall": false, "mayDownload": false,
         "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-        "deadlineMilliseconds": 100, "maximumInputObservations": 3,
+        "deadlineMilliseconds": 300000, "maximumInputObservations": 3,
         "maximumOutputObservations": 1, "cleanup": "NoArtifacts"
       }
     ] },
@@ -73,7 +73,7 @@
         "networkBehavior": "OfflineOnly", "executable": "NoneInProcess", "dependencies": [],
         "mayPrompt": false, "mayInstall": false, "mayDownload": false,
         "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-        "deadlineMilliseconds": 100, "maximumInputObservations": 3,
+        "deadlineMilliseconds": 300000, "maximumInputObservations": 3,
         "maximumOutputFindings": 1, "cleanup": "NoArtifacts",
         "minimumMemoryBytes": 8589934592, "minimumWindowsBuild": 19045,
         "supportedArchitectures": ["X64", "Arm64"], "missingEvidenceOutcome": "Indeterminate"
@@ -86,7 +86,7 @@
         "networkBehavior": "OfflineOnly", "executable": "NoneInProcess", "dependencies": [],
         "mayPrompt": false, "mayInstall": false, "mayDownload": false,
         "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-        "deadlineMilliseconds": 100, "maximumInputObservations": 1,
+        "deadlineMilliseconds": 300000, "maximumInputObservations": 1,
         "maximumOutputFindings": 1, "cleanup": "NoArtifacts",
         "missingEvidenceOutcome": "Indeterminate"
       },
@@ -98,7 +98,7 @@
         "networkBehavior": "OfflineOnly", "executable": "NoneInProcess", "dependencies": [],
         "mayPrompt": false, "mayInstall": false, "mayDownload": false,
         "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-        "deadlineMilliseconds": 100, "maximumInputObservations": 6,
+        "deadlineMilliseconds": 300000, "maximumInputObservations": 6,
         "maximumOutputFindings": 1, "cleanup": "NoArtifacts",
         "missingEvidenceOutcome": "Indeterminate"
       },
@@ -110,7 +110,7 @@
         "networkBehavior": "OfflineOnly", "executable": "NoneInProcess", "dependencies": [],
         "mayPrompt": false, "mayInstall": false, "mayDownload": false,
         "maySelfElevate": false, "writesAllowed": false, "maximumAttempts": 1,
-        "deadlineMilliseconds": 100, "maximumInputObservations": 4,
+        "deadlineMilliseconds": 300000, "maximumInputObservations": 4,
         "maximumOutputFindings": 1, "cleanup": "NoArtifacts",
         "missingEvidenceOutcome": "Indeterminate"
       }

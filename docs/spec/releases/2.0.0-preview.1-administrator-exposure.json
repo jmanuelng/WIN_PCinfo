@@ -64,7 +64,7 @@
       "maySelfElevate": false,
       "writesAllowed": false,
       "maximumAttempts": 1,
-      "deadlineMilliseconds": 100,
+      "deadlineMilliseconds": 300000,
       "maximumInputObservations": 16,
       "maximumOutputFindings": 1,
       "cleanup": "NoArtifacts",

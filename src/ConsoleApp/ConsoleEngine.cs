@@ -49,6 +49,11 @@ public sealed class ConsoleEngine
 #else
     public bool IsDemo => false;
 #endif
+#if LOCAL_ONLY_PILOT
+    public bool IsLocalOnlyPilot => true;
+#else
+    public bool IsLocalOnlyPilot => false;
+#endif
     public string Blocker { get; private set; } = "Integrity";
     internal Requirements? Setup { get; private set; }
     public string DefaultFolder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -118,7 +123,8 @@ public sealed class ConsoleEngine
         var result = new EngineUpdate("Failed", opening ? "Open" : "Engine");
         try
         {
-            if (Blocker != "") result = new("Failed", Blocker);
+            if (IsLocalOnlyPilot && (!local || windowsDiscovery)) result = new("Failed", "LocalOnlyPilot");
+            else if (Blocker != "") result = new("Failed", Blocker);
             else if (!inspecting && !CheckFolder(folder, package)) result = new("Failed", opening ? "Open" : "Folder");
             else result = await ExecuteAsync(package, local, language, folder, demoDenied, inspection, binding, windowsDiscovery);
         }

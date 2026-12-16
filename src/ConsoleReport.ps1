@@ -261,6 +261,16 @@ function Test-ConsoleReportBinding {
         try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
         finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
 
+        # Earlier reports bind the 100 ms rule deadlines into their digest.
+        # Replay only on these fresh, view-only policies and require exact bytes.
+        foreach ($key in 'FirmwarePolicy','AdministratorExposurePolicy','EffectivePolicyPolicy',
+            'ResourceDependenciesPolicy','NetworkTopologyPolicy','CertificateTrustPolicy','MicrosoftConnectivityPolicy') {
+            foreach ($rule in $inputs[$key].rules) { $rule.deadlineMilliseconds = 100 }
+        }
+        $expected = New-DeviceReadinessReportBytes -Record $Record -ConsoleReportLanguage $Language @inputs
+        try { if (Test-AssessmentReportBytesEqual -Left $expected -Right $ReportBytes) { return $true } }
+        finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($expected) }
+
         if (!$legacy) { return $false }
 
         # Reconstruct the frozen, three-target preview for verification only.

@@ -25,6 +25,8 @@ foreach ($mutation in @(
     { param($value) $value.fieldIds = @('field:widened') },
     { param($value) $value.derivations[0].sourceId = 'source:caller-supplied' },
     { param($value) $value.derivations[1].maximumInputObservations = 99 },
+    { param($value) $value.derivations[0].deadlineMilliseconds = 100 },
+    { param($value) $value.rules[0].deadlineMilliseconds = 100 },
     { param($value) $value.rules[0].minimumWindowsBuild = 1 },
     { param($value) $value.rules[1].operationId = 'op:caller-supplied' },
     { param($value) $value.rules[2].maximumOutputFindings = 2 },
@@ -122,6 +124,47 @@ if (@($policy.rules).Count -ne 4) {
 if (@($policy.derivations).Count -ne 2) {
     throw 'The release must declare the virtualization and form classifier operations.'
 }
+# A scheduling pause longer than the original 100 ms must not discard a
+# valid completed result. These are synthetic callbacks, with no live source.
+. (Join-Path $repositoryRoot 'src/DeviceReadiness.ps1')
+$sample=[pscustomobject]@{
+    run=@{runId='run:delayed'}; subjects=@(@{subjectId='subject:device:primary'})
+    coverage=@(@{scopeId='scope:device';coverageId='coverage:device';observationIds=@()})
+    observations=@(); provenance=@(); collectorResults=@()
+}
+$derivedFields=@{}
+foreach ($classifier in $policy.derivations) {
+    $field = if ($classifier.derivedKind -eq 'virtualization') {
+        'field:device.virtualization.detected'
+    } else { 'field:device.form-factor' }
+    Invoke-DeviceContextDerivation -Record $sample -Definition $classifier -InputObservations @() `
+        -ByField $derivedFields -Evaluation {
+            [Threading.Thread]::Sleep(160)
+            [pscustomobject]@{fieldId=$field;value=$null}
+        }
+    if ($derivedFields[$field].valueState -ne 'SourceReportedUnknown') {
+        throw 'A completed classifier must retain its unknown result after a short pause.'
+    }
+}
+if ($sample.collectorResults.Count -ne 2) { throw 'Each classifier needs its own timed result.' }
+$delayed = Invoke-DeviceContextRuleEvaluation -Rule $policy.rules[0] -Evaluation {
+    [Threading.Thread]::Sleep(160)
+    [pscustomobject]@{outcome='Indeterminate'}
+}
+if ($delayed.outcome -ne 'Indeterminate') { throw 'A completed rule result was lost.' }
+# A small test-only limit exercises the same finite guard without a five-minute wait.
+$shortRule = $policy.rules[0].PSObject.Copy()
+$shortRule.deadlineMilliseconds = 1
+try {
+    $null = Invoke-DeviceContextRuleEvaluation -Rule $shortRule -Evaluation {
+        [Threading.Thread]::Sleep(30)
+        [pscustomobject]@{outcome='Informational'}
+    }
+    throw 'Expired evaluation accepted.'
+} catch {
+    if ($_.Exception.Message -notlike '*rule exceeded its finite deadline.') { throw }
+}
+
 $expectedDerivations = @{
     'virtualization' = @{op='op:device.virtualization.classify';inputs=2}
     'form-factor' = @{op='op:device.form-factor.classify';inputs=3}
@@ -133,7 +176,7 @@ foreach ($derivation in @($policy.derivations)) {
         $derivation.operationId -ne $expected.op -or
         $derivation.maximumInputObservations -ne $expected.inputs -or
         $derivation.maximumOutputObservations -ne 1 -or
-        $derivation.deadlineMilliseconds -ne 100 -or
+        $derivation.deadlineMilliseconds -ne 300000 -or
         $derivation.maximumAttempts -ne 1 -or $derivation.cleanup -ne 'NoArtifacts') {
         throw 'A classifier operation is not release-frozen to one bounded output.'
     }
@@ -150,7 +193,7 @@ foreach ($rule in @($policy.rules)) {
         $rule.operationId -ne $expected.op -or
         $rule.executionContext -ne 'InProcessValidatedAssessmentRecord' -or
         $rule.networkBehavior -ne 'OfflineOnly' -or $rule.maximumAttempts -ne 1 -or
-        $rule.deadlineMilliseconds -ne 100 -or
+        $rule.deadlineMilliseconds -ne 300000 -or
         $rule.maximumInputObservations -ne $expected.inputs -or
         $rule.maximumOutputFindings -ne 1 -or $rule.cleanup -ne 'NoArtifacts' -or
         $rule.mayPrompt -or $rule.mayInstall -or $rule.mayDownload -or

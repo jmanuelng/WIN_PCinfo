@@ -95,6 +95,7 @@ public partial class MainWindow
     private void BuildFrame()
     {
         ModeText.Text = engine.IsDemo ? T("Evaluation · Synthetic data", "Evaluación · Datos ficticios")
+            : engine.IsLocalOnlyPilot ? T("Pilot 01.1 · Local Only", "Piloto 01.1 · Solo local")
             : T("Private build", "Versión privada");
         Footnote.Text = engine.IsDemo
             ? T("Fictional data only. No device scan, administrator request or assessment traffic.",

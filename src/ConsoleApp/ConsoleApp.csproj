@@ -18,6 +18,9 @@
     <DefineConstants>$(DefineConstants);SYNTHETIC_ONLY</DefineConstants>
     <AssemblyName>WIN-PCInfo-Evaluation</AssemblyName>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(LocalOnlyPilot)'=='true'">
+    <DefineConstants>$(DefineConstants);LOCAL_ONLY_PILOT</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
     <EmbeddedResource Include="$(ServiceCatalog)" LogicalName="Microsoft.services" Condition="'$(ServiceCatalog)'!=''" />

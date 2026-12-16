@@ -59,7 +59,7 @@ foreach ($rule in @($policy.rules)) {
     Assert-Equal 'InProcessValidatedAssessmentRecord' ([string]$rule.executionContext) `
         'rules evaluate only the admitted canonical record'
     Assert-Equal 1 ([int]$rule.maximumAttempts) 'rules do not retry interpretation'
-    Assert-Equal 100 ([int]$rule.deadlineMilliseconds) 'rules have a finite deadline'
+    Assert-Equal 300000 ([int]$rule.deadlineMilliseconds) 'rules have a finite deadline'
     Assert-Equal 1 ([int]$rule.maximumOutputFindings) 'one rule produces one finding'
 }
 

@@ -29,7 +29,7 @@ function Get-DeviceReadinessPolicy {
         ($derivationOperations -join '|') -ne
             'op:device.virtualization.classify|op:device.form-factor.classify' -or
         @($policy.derivations | Where-Object {
-            $_.deadlineMilliseconds -ne 100 -or $_.maximumOutputObservations -ne 1
+            $_.deadlineMilliseconds -ne 300000 -or $_.maximumOutputObservations -ne 1
         }).Count -gt 0 -or
         @($policy.rules).Count -ne 4 -or
         ($ruleOperations -join '|') -ne (
@@ -37,7 +37,7 @@ function Get-DeviceReadinessPolicy {
             'op:rule.device-platform-context.evaluate|op:rule.device-power-context.evaluate'
         ) -or
         @($policy.rules | Where-Object {
-            $_.deadlineMilliseconds -ne 100 -or $_.maximumOutputFindings -ne 1
+            $_.deadlineMilliseconds -ne 300000 -or $_.maximumOutputFindings -ne 1
         }).Count -gt 0 -or
         @($policy.fieldIds).Count -ne 17 -or @($policy.validationScenarios).Count -ne 18) {
         throw 'The Device Readiness policy is not the closed release policy.'
